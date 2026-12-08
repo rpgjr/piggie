@@ -1,0 +1,8 @@
+target/
+.idea/
+.vscode/
+*.iml
+.DS_Store
+src/main/resources/env.properties
+HELP.md
+.env

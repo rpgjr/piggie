@@ -1,0 +1,56 @@
+# Runs the whole app locally: MySQL, the Spring Boot API and the React site.
+#   docker compose up --build        then open http://localhost:3100
+# Needs a .env file next to this one (see .env.example, or run scripts/docker-env.sh).
+name: piggie
+
+services:
+  db:
+    image: mysql:8.4
+    environment:
+      MYSQL_DATABASE: piggie
+      MYSQL_USER: piggie
+      MYSQL_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD in .env}
+      MYSQL_ROOT_PASSWORD: ${DB_ROOT_PASSWORD:?Set DB_ROOT_PASSWORD in .env}
+      TZ: Asia/Manila
+    command: ["--character-set-server=utf8mb4", "--collation-server=utf8mb4_0900_ai_ci"]
+    ports:
+      - "3307:3306" # 3307 so it does not clash with a MySQL already running on your Mac
+    volumes:
+      - piggie-db:/var/lib/mysql
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uroot -p$$MYSQL_ROOT_PASSWORD --silent"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  api:
+    build: .
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      # Flyway runs inside the API at start and applies every new file in db/migration.
+      DB_DATASOURCE_URL: jdbc:mysql://db:3306/piggie?serverTimezone=Asia/Manila&allowPublicKeyRetrieval=true&useSSL=false
+      DB_USERNAME: piggie
+      DB_PASSWORD: ${DB_PASSWORD}
+      JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in .env}
+      ADMIN_USERNAME: ${ADMIN_USERNAME:?Set ADMIN_USERNAME in .env}
+      ADMIN_PASSWORD_HASH: ${ADMIN_PASSWORD_HASH:?Set ADMIN_PASSWORD_HASH in .env}
+      ADMIN_RESET_PASSWORD: ${ADMIN_RESET_PASSWORD:-false}
+      CORS_ALLOWED_ORIGINS: http://localhost:3100
+      COOKIE_SECURE: "false" # plain http on localhost
+      TZ: Asia/Manila
+    ports:
+      - "8082:8080" # direct API access, for curl and tests
+
+  web:
+    build: ../piggie-ui
+    depends_on:
+      - api
+    environment:
+      API_UPSTREAM: http://api:8080
+    ports:
+      - "3100:80"
+
+volumes:
+  piggie-db:

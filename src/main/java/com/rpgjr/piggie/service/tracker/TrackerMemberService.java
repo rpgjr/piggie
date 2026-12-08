@@ -1,0 +1,179 @@
+package com.rpgjr.piggie.service.tracker;
+
+import java.time.Clock;
+import java.time.LocalDateTime;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.function.Function;
+import java.util.stream.Collectors;
+
+import org.springframework.http.HttpStatus;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import com.rpgjr.piggie.enums.Role;
+import com.rpgjr.piggie.enums.TrackerRole;
+import com.rpgjr.piggie.enums.TrackerScope;
+import com.rpgjr.piggie.exception.ApiException;
+import com.rpgjr.piggie.model.dto.auth.AuthUser;
+import com.rpgjr.piggie.model.dto.tracker.AddMemberRequest;
+import com.rpgjr.piggie.model.dto.tracker.MemberResponse;
+import com.rpgjr.piggie.model.dto.tracker.UpdateMemberRequest;
+import com.rpgjr.piggie.model.entity.tracker.Tracker;
+import com.rpgjr.piggie.model.entity.tracker.TrackerMember;
+import com.rpgjr.piggie.model.entity.user.User;
+import com.rpgjr.piggie.repository.tracker.TrackerMemberRepository;
+import com.rpgjr.piggie.repository.tracker.TrackerRepository;
+import com.rpgjr.piggie.service.user.UserService;
+
+import lombok.RequiredArgsConstructor;
+
+/**
+ * Who can open a tracker, and the access checks every tracker feature shares.
+ * A person who is not a member gets 404, so a tracker id never confirms that it exists.
+ */
+@Service
+@RequiredArgsConstructor
+public class TrackerMemberService {
+
+    private final TrackerMemberRepository memberRepository;
+    private final TrackerRepository trackerRepository;
+    private final UserService userService;
+    private final Clock clock;
+
+    // ---- access checks ----
+
+    /** The caller's role in the tracker, or 404 when they are not a member. */
+    public TrackerRole requireMember(Long trackerId, AuthUser user) {
+        return memberRepository.findByTrackerIdAndUserId(trackerId, user.id())
+                .map(TrackerMember::getRole)
+                .orElseThrow(TrackerMemberService::notFound);
+    }
+
+    /** Owner or contributor, and not a read-only account. */
+    public TrackerRole requireWrite(Long trackerId, AuthUser user) {
+        TrackerRole role = requireMember(trackerId, user);
+        if (!canWrite(role, user)) {
+            throw new ApiException(HttpStatus.FORBIDDEN, "READ_ONLY", "You can only view this tracker.");
+        }
+        return role;
+    }
+
+    public void requireOwner(Long trackerId, AuthUser user) {
+        if (requireMember(trackerId, user) != TrackerRole.OWNER) {
+            throw new ApiException(HttpStatus.FORBIDDEN, "OWNER_ONLY", "Only the owner can do that.");
+        }
+    }
+
+    /** The lower of the account role and the tracker role wins. */
+    public boolean canWrite(TrackerRole role, AuthUser user) {
+        return user.role() == Role.CREATOR && role != TrackerRole.VIEWER;
+    }
+
+    /** Tracker id to role for one person, for listing. */
+    public Map<Long, TrackerRole> rolesOf(Long userId) {
+        return memberRepository.findAllByUserId(userId).stream()
+                .collect(Collectors.toMap(TrackerMember::getTrackerId, TrackerMember::getRole));
+    }
+
+    // ---- membership ----
+
+    @Transactional
+    public void addOwner(Long trackerId, Long userId) {
+        saveMember(trackerId, userId, TrackerRole.OWNER, null);
+    }
+
+    @Transactional(readOnly = true)
+    public List<MemberResponse> list(Long trackerId, AuthUser caller) {
+        requireMember(trackerId, caller);
+        List<TrackerMember> members = memberRepository.findAllByTrackerIdOrderByCreatedAt(trackerId);
+        Map<Long, User> users = members.stream()
+                .map(m -> userService.findActiveById(m.getUserId()))
+                .flatMap(Optional::stream)
+                .collect(Collectors.toMap(User::getId, Function.identity()));
+        return members.stream().map(m -> {
+            User u = users.get(m.getUserId());
+            return new MemberResponse(m.getUserId(),
+                    u == null ? "removed" : u.getUsername(),
+                    u == null ? "Removed user" : u.getDisplayName(),
+                    m.getRole());
+        }).toList();
+    }
+
+    @Transactional
+    public MemberResponse add(Long trackerId, AddMemberRequest request, AuthUser caller) {
+        requireOwner(trackerId, caller);
+        requireInvitable(request.role());
+        User invitee = userService.findActiveByUsername(request.username())
+                .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "USER_NOT_FOUND", "No user with that username."));
+        if (memberRepository.findByTrackerIdAndUserId(trackerId, invitee.getId()).isPresent()) {
+            throw new ApiException(HttpStatus.CONFLICT, "ALREADY_MEMBER", "That person is already a member.");
+        }
+        saveMember(trackerId, invitee.getId(), request.role(), caller.id());
+        setScope(trackerId, TrackerScope.SHARED);
+        return new MemberResponse(invitee.getId(), invitee.getUsername(), invitee.getDisplayName(), request.role());
+    }
+
+    @Transactional
+    public MemberResponse changeRole(Long trackerId, Long userId, UpdateMemberRequest request, AuthUser caller) {
+        requireOwner(trackerId, caller);
+        requireInvitable(request.role());
+        TrackerMember member = memberRepository.findByTrackerIdAndUserId(trackerId, userId)
+                .orElseThrow(TrackerMemberService::notFound);
+        if (member.getRole() == TrackerRole.OWNER) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "OWNER_FIXED", "The owner's role cannot change.");
+        }
+        member.setRole(request.role());
+        memberRepository.save(member);
+        User u = userService.findActiveById(userId).orElse(null);
+        return new MemberResponse(userId, u == null ? "removed" : u.getUsername(),
+                u == null ? "Removed user" : u.getDisplayName(), request.role());
+    }
+
+    /** The owner removes anyone else. A member can remove themselves. The owner cannot leave. */
+    @Transactional
+    public void remove(Long trackerId, Long userId, AuthUser caller) {
+        TrackerRole callerRole = requireMember(trackerId, caller);
+        if (!caller.id().equals(userId) && callerRole != TrackerRole.OWNER) {
+            throw new ApiException(HttpStatus.FORBIDDEN, "OWNER_ONLY", "Only the owner can remove other members.");
+        }
+        TrackerMember member = memberRepository.findByTrackerIdAndUserId(trackerId, userId)
+                .orElseThrow(TrackerMemberService::notFound);
+        if (member.getRole() == TrackerRole.OWNER) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "OWNER_FIXED", "The owner cannot be removed.");
+        }
+        memberRepository.delete(member);
+        if (memberRepository.countByTrackerId(trackerId) <= 1) {
+            setScope(trackerId, TrackerScope.PERSONAL);
+        }
+    }
+
+    // ---- helpers ----
+
+    private void saveMember(Long trackerId, Long userId, TrackerRole role, Long invitedBy) {
+        TrackerMember member = new TrackerMember();
+        member.setTrackerId(trackerId);
+        member.setUserId(userId);
+        member.setRole(role);
+        member.setInvitedBy(invitedBy);
+        member.setCreatedAt(LocalDateTime.now(clock));
+        memberRepository.save(member);
+    }
+
+    private void setScope(Long trackerId, TrackerScope scope) {
+        Tracker tracker = trackerRepository.findById(trackerId).orElseThrow(TrackerMemberService::notFound);
+        tracker.setScope(scope);
+        trackerRepository.save(tracker);
+    }
+
+    private static void requireInvitable(TrackerRole role) {
+        if (role == TrackerRole.OWNER) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "INVALID_ROLE", "Choose Contributor or Viewer.");
+        }
+    }
+
+    private static ApiException notFound() {
+        return new ApiException(HttpStatus.NOT_FOUND, "NOT_FOUND", "Tracker not found.");
+    }
+}
