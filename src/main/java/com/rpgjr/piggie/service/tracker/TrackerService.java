@@ -50,6 +50,12 @@ public class TrackerService {
         return toResponse(load(id), role, caller);
     }
 
+    /** For other services that need to know what kind of tracker an id is. */
+    @Transactional(readOnly = true)
+    public TrackerType typeOf(Long id) {
+        return load(id).getType();
+    }
+
     @Transactional
     public TrackerResponse create(CreateTrackerRequest request, AuthUser caller) {
         if (caller.role() != Role.CREATOR) {
