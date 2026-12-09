@@ -56,6 +56,10 @@ public class Tracker {
     @Column(name = "counterparty_name", length = 80)
     private String counterpartyName;
 
+    /** An Expense tracker points at the Budget tracker it was created from. */
+    @Column(name = "parent_tracker_id", updatable = false)
+    private Long parentTrackerId;
+
     @Column(length = 255)
     private String description;
 

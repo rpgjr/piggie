@@ -104,6 +104,7 @@ public class TrackerMemberService {
     @Transactional
     public MemberResponse add(Long trackerId, AddMemberRequest request, AuthUser caller) {
         requireOwner(trackerId, caller);
+        requireNotLinked(trackerId);
         requireInvitable(request.role());
         User invitee = userService.findActiveByUsername(request.username())
                 .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "USER_NOT_FOUND", "No user with that username."));
@@ -111,6 +112,9 @@ public class TrackerMemberService {
             throw new ApiException(HttpStatus.CONFLICT, "ALREADY_MEMBER", "That person is already a member.");
         }
         saveMember(trackerId, invitee.getId(), request.role(), caller.id());
+        for (Tracker child : trackerRepository.findAllByParentTrackerId(trackerId)) {
+            saveMember(child.getId(), invitee.getId(), request.role(), caller.id());
+        }
         setScope(trackerId, TrackerScope.SHARED);
         return new MemberResponse(invitee.getId(), invitee.getUsername(), invitee.getDisplayName(), request.role());
     }
@@ -118,6 +122,7 @@ public class TrackerMemberService {
     @Transactional
     public MemberResponse changeRole(Long trackerId, Long userId, UpdateMemberRequest request, AuthUser caller) {
         requireOwner(trackerId, caller);
+        requireNotLinked(trackerId);
         requireInvitable(request.role());
         TrackerMember member = memberRepository.findByTrackerIdAndUserId(trackerId, userId)
                 .orElseThrow(TrackerMemberService::notFound);
@@ -126,6 +131,12 @@ public class TrackerMemberService {
         }
         member.setRole(request.role());
         memberRepository.save(member);
+        for (Tracker child : trackerRepository.findAllByParentTrackerId(trackerId)) {
+            memberRepository.findByTrackerIdAndUserId(child.getId(), userId).ifPresent(m -> {
+                m.setRole(request.role());
+                memberRepository.save(m);
+            });
+        }
         User u = userService.findActiveById(userId).orElse(null);
         return new MemberResponse(userId, u == null ? "removed" : u.getUsername(),
                 u == null ? "Removed user" : u.getDisplayName(), request.role());
@@ -135,6 +146,7 @@ public class TrackerMemberService {
     @Transactional
     public void remove(Long trackerId, Long userId, AuthUser caller) {
         TrackerRole callerRole = requireMember(trackerId, caller);
+        requireNotLinked(trackerId);
         if (!caller.id().equals(userId) && callerRole != TrackerRole.OWNER) {
             throw new ApiException(HttpStatus.FORBIDDEN, "OWNER_ONLY", "Only the owner can remove other members.");
         }
@@ -144,12 +156,32 @@ public class TrackerMemberService {
             throw new ApiException(HttpStatus.BAD_REQUEST, "OWNER_FIXED", "The owner cannot be removed.");
         }
         memberRepository.delete(member);
+        for (Tracker child : trackerRepository.findAllByParentTrackerId(trackerId)) {
+            memberRepository.findByTrackerIdAndUserId(child.getId(), userId).ifPresent(memberRepository::delete);
+        }
         if (memberRepository.countByTrackerId(trackerId) <= 1) {
             setScope(trackerId, TrackerScope.PERSONAL);
         }
     }
 
+    /** A new linked Expense tracker starts with the same people and roles as its budget. */
+    @Transactional
+    public void copyMembers(Long fromTrackerId, Long toTrackerId) {
+        for (TrackerMember m : memberRepository.findAllByTrackerIdOrderByCreatedAt(fromTrackerId)) {
+            saveMember(toTrackerId, m.getUserId(), m.getRole(), m.getInvitedBy());
+        }
+    }
+
     // ---- helpers ----
+
+    /** The members of an Expense tracker follow its budget, so they are changed there. */
+    private void requireNotLinked(Long trackerId) {
+        Tracker tracker = trackerRepository.findById(trackerId).orElseThrow(TrackerMemberService::notFound);
+        if (tracker.getParentTrackerId() != null) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "MANAGED_BY_BUDGET",
+                    "The members of an expense tracker follow its budget. Change them on the budget.");
+        }
+    }
 
     private void saveMember(Long trackerId, Long userId, TrackerRole role, Long invitedBy) {
         TrackerMember member = new TrackerMember();
@@ -165,6 +197,10 @@ public class TrackerMemberService {
         Tracker tracker = trackerRepository.findById(trackerId).orElseThrow(TrackerMemberService::notFound);
         tracker.setScope(scope);
         trackerRepository.save(tracker);
+        for (Tracker child : trackerRepository.findAllByParentTrackerId(trackerId)) {
+            child.setScope(scope);
+            trackerRepository.save(child);
+        }
     }
 
     private static void requireInvitable(TrackerRole role) {

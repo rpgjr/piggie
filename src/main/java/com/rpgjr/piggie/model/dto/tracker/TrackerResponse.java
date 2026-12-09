@@ -19,6 +19,7 @@ public record TrackerResponse(
         DebtDirection debtDirection,
         String counterpartyName,
         Long ownerId,
+        Long parentTrackerId,
         TrackerRole myRole,
         boolean canEdit,
         boolean archived,

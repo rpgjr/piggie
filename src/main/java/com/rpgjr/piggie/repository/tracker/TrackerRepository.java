@@ -10,6 +10,8 @@ import com.rpgjr.piggie.model.entity.tracker.Tracker;
 
 public interface TrackerRepository extends JpaRepository<Tracker, Long> {
 
+    List<Tracker> findAllByParentTrackerId(Long parentTrackerId);
+
     /** Trackers the person is a member of, either the active ones or the archived ones. */
     @Query("""
             select t from Tracker t

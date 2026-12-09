@@ -43,6 +43,7 @@ class TrackerMemberServiceTest {
         trackers = mock(TrackerRepository.class);
         users = mock(UserService.class);
         service = new TrackerMemberService(members, trackers, users, TestSupport.clockAt("2026-12-08T00:00:00Z"));
+        when(trackers.findById(org.mockito.ArgumentMatchers.anyLong())).thenReturn(Optional.of(new Tracker()));
     }
 
     private void member(Long trackerId, AuthUser user, TrackerRole role) {
@@ -143,5 +144,39 @@ class TrackerMemberServiceTest {
         assertThatThrownBy(() -> service.remove(10L, 5L, ANA))
                 .isInstanceOf(ApiException.class)
                 .extracting(e -> ((ApiException) e).getCode()).isEqualTo("OWNER_ONLY");
+    }
+
+    @Test
+    void membersOfALinkedExpenseTrackerAreManagedOnTheBudget() {
+        member(11L, OWNER, TrackerRole.OWNER);
+        Tracker linked = new Tracker();
+        linked.setParentTrackerId(10L);
+        when(trackers.findById(11L)).thenReturn(Optional.of(linked));
+
+        assertThatThrownBy(() -> service.add(11L, new AddMemberRequest("ana", TrackerRole.VIEWER), OWNER))
+                .isInstanceOf(ApiException.class)
+                .extracting(e -> ((ApiException) e).getCode()).isEqualTo("MANAGED_BY_BUDGET");
+    }
+
+    @Test
+    void invitingToABudgetAlsoInvitesToItsExpenseTrackers() {
+        member(10L, OWNER, TrackerRole.OWNER);
+        User ana = new User();
+        ana.setId(2L);
+        ana.setUsername("ana");
+        ana.setDisplayName("Ana");
+        when(users.findActiveByUsername("ana")).thenReturn(Optional.of(ana));
+        when(members.findByTrackerIdAndUserId(10L, 2L)).thenReturn(Optional.empty());
+        Tracker budget = new Tracker();
+        when(trackers.findById(10L)).thenReturn(Optional.of(budget));
+        Tracker child = new Tracker();
+        child.setId(20L);
+        when(trackers.findAllByParentTrackerId(10L)).thenReturn(java.util.List.of(child));
+
+        service.add(10L, new AddMemberRequest("ana", TrackerRole.CONTRIBUTOR), OWNER);
+
+        org.mockito.ArgumentCaptor<TrackerMember> saved = org.mockito.ArgumentCaptor.forClass(TrackerMember.class);
+        verify(members, org.mockito.Mockito.times(2)).save(saved.capture());
+        assertThat(saved.getAllValues()).extracting(TrackerMember::getTrackerId).containsExactlyInAnyOrder(10L, 20L);
     }
 }

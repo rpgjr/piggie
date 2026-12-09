@@ -1,5 +1,6 @@
 package com.rpgjr.piggie.model.entity.category;
 
+import java.math.BigDecimal;
 import java.time.LocalDateTime;
 
 import com.rpgjr.piggie.enums.CategoryGroup;
@@ -36,6 +37,18 @@ public class Category {
     @Enumerated(EnumType.STRING)
     @Column(name = "group_type", nullable = false)
     private CategoryGroup groupType;
+
+    /** In a Budget tracker: the section this item sits in. */
+    @Column(name = "section_id")
+    private Long sectionId;
+
+    /** In a linked Expense tracker: the budget item this category was made from. */
+    @Column(name = "source_category_id")
+    private Long sourceCategoryId;
+
+    /** In a Budget tracker the default amount for new cutoffs. In an Expense tracker the limit for this cutoff. */
+    @Column(name = "limit_amount", precision = 14, scale = 2)
+    private BigDecimal limitAmount;
 
     @Column(name = "sort_order", nullable = false)
     private int sortOrder;

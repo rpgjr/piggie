@@ -32,6 +32,7 @@ import com.rpgjr.piggie.model.entity.category.Category;
 import com.rpgjr.piggie.model.entity.transaction.Transaction;
 import com.rpgjr.piggie.repository.transaction.TransactionRepository;
 import com.rpgjr.piggie.service.account.AccountService;
+import com.rpgjr.piggie.service.budget.BudgetService;
 import com.rpgjr.piggie.service.category.CategoryService;
 import com.rpgjr.piggie.service.tracker.TrackerMemberService;
 import com.rpgjr.piggie.service.tracker.TrackerService;
@@ -45,6 +46,7 @@ class TransactionServiceTest {
     private TrackerMemberService members;
     private TrackerService trackers;
     private CategoryService categories;
+    private BudgetService budget;
     private TransactionService service;
 
     @BeforeEach
@@ -54,10 +56,17 @@ class TransactionServiceTest {
         trackers = mock(TrackerService.class);
         categories = mock(CategoryService.class);
         AccountService accounts = mock(AccountService.class);
-        service = new TransactionService(repo, members, trackers, accounts, categories, mock(UserService.class),
+        budget = mock(BudgetService.class);
+        service = new TransactionService(repo, members, trackers, budget, accounts, categories, mock(UserService.class),
                 TestSupport.clockAt("2026-12-08T00:00:00Z"));
         when(trackers.typeOf(5L)).thenReturn(TrackerType.EXPENSE);
         when(accounts.defaultAccountId(5L)).thenReturn(9L);
+        Category spending = new Category();
+        spending.setGroupType(CategoryGroup.EXPENSE);
+        Category salary = new Category();
+        salary.setGroupType(CategoryGroup.INCOME);
+        when(categories.requireInTracker(1L, 5L)).thenReturn(spending);
+        when(categories.requireInTracker(2L, 5L)).thenReturn(salary);
         when(repo.save(any(Transaction.class))).thenAnswer(i -> {
             Transaction t = i.getArgument(0);
             t.setId(100L);
@@ -82,7 +91,7 @@ class TransactionServiceTest {
 
     @Test
     void addsAnExpenseToTheDefaultAccountAndTrimsTheDescription() {
-        var response = service.create(5L, expense("120.50", null, SpendType.NEED, false), ROD);
+        var response = service.create(5L, expense("120.50", 1L, SpendType.NEED, false), ROD);
 
         assertThat(response.description()).isEqualTo("Lunch");
         assertThat(response.amount()).isEqualByComparingTo("120.50");
@@ -93,7 +102,7 @@ class TransactionServiceTest {
     @Test
     void anIncomeIgnoresNeedWantAndBadChoice() {
         var income = new TransactionRequest(TransactionType.INCOME, new BigDecimal("5000"), LocalDate.of(2026, 12, 15),
-                "Salary", null, SpendType.WANT, true, null);
+                "Salary", 2L, SpendType.WANT, true, null);
 
         var response = service.create(5L, income, ROD);
 
@@ -102,13 +111,70 @@ class TransactionServiceTest {
     }
 
     @Test
+    void moneyInWithNoItemAddsANewIncomeItemNamedAfterIt() {
+        when(budget.addIncomeItem(5L, LocalDate.of(2026, 12, 8), "Bonus", new BigDecimal("2000"))).thenReturn(2L);
+        var income = new TransactionRequest(TransactionType.INCOME, new BigDecimal("2000"), LocalDate.of(2026, 12, 8),
+                "Bonus", null, null, false, null);
+
+        var response = service.create(5L, income, ROD);
+
+        assertThat(response.categoryId()).isEqualTo(2L);
+        verify(budget).addIncomeItem(5L, LocalDate.of(2026, 12, 8), "Bonus", new BigDecimal("2000"));
+    }
+
+    @Test
+    void moneyInOnAnExistingIncomeItemAddsNoItem() {
+        var income = new TransactionRequest(TransactionType.INCOME, new BigDecimal("500"), LocalDate.of(2026, 12, 8),
+                "Salary top up", 2L, null, false, null);
+
+        service.create(5L, income, ROD);
+
+        verify(budget, never()).addIncomeItem(any(), any(), any(), any());
+    }
+
+    @Test
+    void anExpenseWithoutABudgetItemIsRejected() {
+        var noItem = new TransactionRequest(TransactionType.EXPENSE, BigDecimal.TEN, LocalDate.of(2026, 12, 8),
+                "Lunch", null, null, false, null);
+
+        assertThatThrownBy(() -> service.create(5L, noItem, ROD))
+                .isInstanceOf(ApiException.class)
+                .extracting(e -> ((ApiException) e).getCode()).isEqualTo("CATEGORY_REQUIRED");
+        verify(budget, never()).addIncomeItem(any(), any(), any(), any());
+    }
+
+    @Test
     void onlyAnExpenseTrackerTakesTransactions() {
         when(trackers.typeOf(6L)).thenReturn(TrackerType.DEBT);
 
-        assertThatThrownBy(() -> service.create(6L, expense("10", null, null, false), ROD))
+        assertThatThrownBy(() -> service.create(6L, expense("10", 1L, null, false), ROD))
                 .isInstanceOf(ApiException.class)
                 .extracting(e -> ((ApiException) e).getCode()).isEqualTo("UNSUPPORTED_TRACKER_TYPE");
         verify(repo, never()).save(any());
+    }
+
+    @Test
+    void anEntryCanBeLoggedForAPastDayAndUpToSevenDaysAhead() {
+        // today is 2026-12-08
+        assertThat(service.create(5L, dated("2026-12-01"), ROD).txnDate()).isEqualTo(LocalDate.of(2026, 12, 1));
+        assertThat(service.create(5L, dated("2026-12-15"), ROD).txnDate()).isEqualTo(LocalDate.of(2026, 12, 15));
+    }
+
+    @Test
+    void anEntryMoreThanSevenDaysAheadIsRejectedOnAddAndOnEdit() {
+        assertThatThrownBy(() -> service.create(5L, dated("2026-12-16"), ROD))
+                .isInstanceOf(ApiException.class)
+                .extracting(e -> ((ApiException) e).getCode()).isEqualTo("DATE_TOO_FAR");
+        Transaction existing = row(TransactionType.EXPENSE, "10", 1L, null, false);
+        when(repo.findByIdAndTrackerIdAndDeletedAtIsNull(100L, 5L)).thenReturn(Optional.of(existing));
+        assertThatThrownBy(() -> service.update(5L, 100L, dated("2027-01-01"), ROD))
+                .isInstanceOf(ApiException.class)
+                .extracting(e -> ((ApiException) e).getCode()).isEqualTo("DATE_TOO_FAR");
+        verify(repo, never()).save(any());
+    }
+
+    private static TransactionRequest dated(String day) {
+        return new TransactionRequest(TransactionType.EXPENSE, new BigDecimal("10"), LocalDate.parse(day), "Lunch", 1L, null, false, null);
     }
 
     @Test
@@ -133,10 +199,32 @@ class TransactionServiceTest {
     }
 
     @Test
+    void anAllowanceItemCanTakeAnExpense() {
+        Category pet = new Category();
+        pet.setGroupType(CategoryGroup.ALLOWANCE);
+        when(categories.requireInTracker(4L, 5L)).thenReturn(pet);
+
+        var response = service.create(5L, expense("620", 4L, SpendType.NEED, false), ROD);
+
+        assertThat(response.categoryId()).isEqualTo(4L);
+    }
+
+    @Test
+    void anEntryOutsideTheBudgetDaysIsRejected() {
+        doThrow(new ApiException(HttpStatus.BAD_REQUEST, "DATE_OUTSIDE_BUDGET", "x")).when(budget)
+                .requireDateInBudget(5L, LocalDate.of(2026, 12, 8));
+
+        assertThatThrownBy(() -> service.create(5L, expense("10", 1L, null, false), ROD))
+                .isInstanceOf(ApiException.class)
+                .extracting(e -> ((ApiException) e).getCode()).isEqualTo("DATE_OUTSIDE_BUDGET");
+        verify(repo, never()).save(any());
+    }
+
+    @Test
     void aViewerCannotAdd() {
         doThrow(new ApiException(HttpStatus.FORBIDDEN, "READ_ONLY", "x")).when(members).requireWrite(5L, ROD);
 
-        assertThatThrownBy(() -> service.create(5L, expense("10", null, null, false), ROD))
+        assertThatThrownBy(() -> service.create(5L, expense("10", 1L, null, false), ROD))
                 .isInstanceOf(ApiException.class)
                 .extracting(e -> ((ApiException) e).getCode()).isEqualTo("READ_ONLY");
         verify(repo, never()).save(any());
@@ -151,6 +239,40 @@ class TransactionServiceTest {
 
         assertThat(t.getDeletedAt()).isNotNull();
         verify(repo, never()).delete(any(Transaction.class));
+    }
+
+    @Test
+    void deletingAnEntryLetsTheBudgetDropAnIncomeItemThatOnlyItCreated() {
+        Transaction t = row(TransactionType.INCOME, "500", 2L, null, false);
+        when(repo.findByIdAndTrackerIdAndDeletedAtIsNull(100L, 5L)).thenReturn(Optional.of(t));
+
+        service.delete(5L, 100L, ROD);
+
+        verify(budget).releaseIncomeItem(5L, 2L);
+    }
+
+    @Test
+    void anUntouchedEarlierCutoffCarriesItsWholePlannedIncomeIntoTheBalance() {
+        when(budget.categoryIdsAt(5L, LocalDate.of(2026, 12, 1))).thenReturn(java.util.Set.of());
+        when(budget.savedCutoffsBefore(5L, LocalDate.of(2026, 12, 1))).thenReturn(List.of(
+                new BudgetService.PlannedIncome(LocalDate.of(2026, 11, 1), LocalDate.of(2026, 11, 15), new BigDecimal("93000")),
+                new BudgetService.PlannedIncome(LocalDate.of(2026, 11, 16), LocalDate.of(2026, 11, 30), new BigDecimal("1000"))));
+        Transaction spent = row(TransactionType.EXPENSE, "400", 1L, null, false);
+        spent.setTxnDate(LocalDate.of(2026, 11, 20));
+        Transaction received = row(TransactionType.INCOME, "5000", 2L, null, false);
+        received.setTxnDate(LocalDate.of(2026, 11, 22));
+        when(repo.findByTrackerIdAndDeletedAtIsNullAndTxnDateBetweenOrderByTxnDateDescIdDesc(5L, LocalDate.of(2026, 11, 1), LocalDate.of(2026, 11, 30)))
+                .thenReturn(List.of(spent, received));
+        Transaction now = row(TransactionType.INCOME, "2000", 2L, null, false);
+        now.setTxnDate(LocalDate.of(2026, 12, 2));
+        when(repo.findByTrackerIdAndDeletedAtIsNullAndTxnDateBetweenOrderByTxnDateDescIdDesc(5L, LocalDate.of(2026, 12, 1), LocalDate.of(2026, 12, 15)))
+                .thenReturn(List.of(now));
+
+        var summary = service.summary(5L, LocalDate.of(2026, 12, 1), LocalDate.of(2026, 12, 15), ROD);
+
+        // Nov 1st: nothing logged, 93000 planned. Nov 2nd: 5000 received beats 1000 planned, minus 400 spent.
+        assertThat(summary.carryover()).isEqualByComparingTo("97600");
+        assertThat(summary.balance()).isEqualByComparingTo("99600");
     }
 
     @Test

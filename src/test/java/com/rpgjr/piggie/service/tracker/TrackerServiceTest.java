@@ -50,7 +50,7 @@ class TrackerServiceTest {
 
     @Test
     void createMakesThePersonOwnerAndStartsPersonal() {
-        var response = service.create(request(TrackerType.EXPENSE, null, null, null, null), CREATOR);
+        var response = service.create(request(TrackerType.SUBSCRIPTION, null, null, null, null), CREATOR);
 
         assertThat(response.name()).isEqualTo("Home");
         assertThat(response.scope()).isEqualTo(TrackerScope.PERSONAL);
@@ -84,10 +84,17 @@ class TrackerServiceTest {
     }
 
     @Test
+    void anExpenseTrackerCannotBeCreatedOnItsOwn() {
+        assertThatThrownBy(() -> service.create(request(TrackerType.EXPENSE, null, null, null, null), CREATOR))
+                .isInstanceOf(ApiException.class)
+                .extracting(e -> ((ApiException) e).getCode()).isEqualTo("EXPENSE_NEEDS_BUDGET");
+    }
+
+    @Test
     void adminAndViewerAccountsCannotCreate() {
         for (Role role : new Role[] { Role.ADMIN, Role.VIEWER }) {
             AuthUser user = new AuthUser(9L, "x", role, false);
-            assertThatThrownBy(() -> service.create(request(TrackerType.EXPENSE, null, null, null, null), user))
+            assertThatThrownBy(() -> service.create(request(TrackerType.SUBSCRIPTION, null, null, null, null), user))
                     .isInstanceOf(ApiException.class)
                     .extracting(e -> ((ApiException) e).getCode()).isEqualTo("NOT_A_CREATOR");
         }

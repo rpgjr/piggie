@@ -50,6 +50,49 @@ public class TrackerService {
         return toResponse(load(id), role, caller);
     }
 
+    /**
+     * Creates the Expense tracker for one saved budget. It has the budget's owner, scope and members, and points back
+     * at the budget. Callers have already checked that the person may write to the budget.
+     */
+    @Transactional
+    public Long createLinkedExpense(Long budgetId, String name, String description) {
+        Tracker budget = load(budgetId);
+        Tracker expense = new Tracker();
+        expense.setOwnerId(budget.getOwnerId());
+        expense.setParentTrackerId(budget.getId());
+        expense.setName(name);
+        expense.setType(TrackerType.EXPENSE);
+        expense.setScope(budget.getScope());
+        expense.setDescription(description);
+        LocalDateTime now = LocalDateTime.now(clock);
+        expense.setCreatedAt(now);
+        expense.setUpdatedAt(now);
+        trackerRepository.save(expense);
+        memberService.copyMembers(budgetId, expense.getId());
+        return expense.getId();
+    }
+
+    /** The one Expense tracker of a budget, if it has one yet. */
+    @Transactional(readOnly = true)
+    public java.util.Optional<Long> expenseIdOf(Long budgetId) {
+        return trackerRepository.findAllByParentTrackerId(budgetId).stream().filter(t -> t.getType() == TrackerType.EXPENSE)
+                .map(Tracker::getId).min(Long::compare);
+    }
+
+    /** For other services: the tracker's details with no role, once access has been checked. */
+    @Transactional(readOnly = true)
+    public TrackerResponse byId(Long id) {
+        return toResponse(load(id), null, null);
+    }
+
+    /** For other services: stops a request that was sent to the wrong kind of tracker. */
+    @Transactional(readOnly = true)
+    public void requireType(Long id, TrackerType expected) {
+        if (typeOf(id) != expected) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "WRONG_TRACKER_TYPE", "This is not a " + expected.name().toLowerCase() + " tracker.");
+        }
+    }
+
     /** For other services that need to know what kind of tracker an id is. */
     @Transactional(readOnly = true)
     public TrackerType typeOf(Long id) {
@@ -60,6 +103,10 @@ public class TrackerService {
     public TrackerResponse create(CreateTrackerRequest request, AuthUser caller) {
         if (caller.role() != Role.CREATOR) {
             throw new ApiException(HttpStatus.FORBIDDEN, "NOT_A_CREATOR", "Your account cannot create trackers.");
+        }
+        if (request.type() == TrackerType.EXPENSE) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "EXPENSE_NEEDS_BUDGET",
+                    "An expense tracker is created when you save a budget. Make a Budget tracker first.");
         }
         Tracker tracker = new Tracker();
         tracker.setOwnerId(caller.id());
@@ -164,7 +211,7 @@ public class TrackerService {
     private TrackerResponse toResponse(Tracker t, TrackerRole role, AuthUser caller) {
         return new TrackerResponse(t.getId(), t.getName(), t.getType(), t.getScope(), t.getDescription(),
                 t.getCutoffDay1(), t.getCutoffDay2(), t.getDebtDirection(), t.getCounterpartyName(),
-                t.getOwnerId(), role, memberService.canWrite(role, caller), t.getArchivedAt() != null,
+                t.getOwnerId(), t.getParentTrackerId(), role, role != null && caller != null && memberService.canWrite(role, caller), t.getArchivedAt() != null,
                 t.getCreatedAt());
     }
 
