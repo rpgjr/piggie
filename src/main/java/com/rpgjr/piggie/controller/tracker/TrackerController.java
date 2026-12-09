@@ -72,6 +72,12 @@ public class TrackerController {
         return memberService.list(id, CurrentUser.get());
     }
 
+    /** Who matches the search and can still be invited, for the owner's picker. */
+    @GetMapping("/{id}/members/invitable")
+    public List<com.rpgjr.piggie.model.dto.tracker.InvitableResponse> invitable(@PathVariable Long id, @RequestParam(defaultValue = "") String q) {
+        return memberService.invitable(id, q, CurrentUser.get());
+    }
+
     @PostMapping("/{id}/members")
     @ResponseStatus(HttpStatus.CREATED)
     public MemberResponse addMember(@PathVariable Long id, @Valid @RequestBody AddMemberRequest request) {

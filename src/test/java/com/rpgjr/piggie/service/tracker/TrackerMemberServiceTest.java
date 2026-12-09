@@ -14,6 +14,7 @@ import org.junit.jupiter.api.Test;
 
 import com.rpgjr.piggie.TestSupport;
 import com.rpgjr.piggie.enums.Role;
+import com.rpgjr.piggie.enums.UserStatus;
 import com.rpgjr.piggie.enums.TrackerRole;
 import com.rpgjr.piggie.enums.TrackerScope;
 import com.rpgjr.piggie.exception.ApiException;
@@ -100,6 +101,34 @@ class TrackerMemberServiceTest {
         assertThat(response.userId()).isEqualTo(2L);
         assertThat(tracker.getScope()).isEqualTo(TrackerScope.SHARED);
         verify(members).save(any(TrackerMember.class));
+    }
+
+    @Test
+    void theOwnerFindsOnlyMatchingActiveNonAdminPeopleWhoAreNotOnTheTrackerYet() {
+        member(10L, OWNER, TrackerRole.OWNER);
+        TrackerMember onIt = new TrackerMember();
+        onIt.setUserId(OWNER.id());
+        when(members.findAllByTrackerIdOrderByCreatedAt(10L)).thenReturn(java.util.List.of(onIt));
+        when(users.list()).thenReturn(java.util.List.of(
+                user(OWNER.id(), "rod", Role.CREATOR, UserStatus.ACTIVE),
+                user(2L, "ana", Role.CREATOR, UserStatus.ACTIVE),
+                user(3L, "boss", Role.ADMIN, UserStatus.ACTIVE),
+                user(4L, "gone", Role.CREATOR, UserStatus.DISABLED)));
+
+        assertThat(service.invitable(10L, "an", OWNER)).extracting(p -> p.username()).containsExactly("ana");
+        assertThat(service.invitable(10L, "ROD", OWNER)).isEmpty();
+        assertThat(service.invitable(10L, "  ", OWNER)).isEmpty();
+    }
+
+    @Test
+    void aContributorCannotSeeWhoCanBeInvited() {
+        member(10L, ANA, TrackerRole.CONTRIBUTOR);
+
+        assertThatThrownBy(() -> service.invitable(10L, "an", ANA)).isInstanceOf(ApiException.class);
+    }
+
+    private static com.rpgjr.piggie.model.dto.user.UserResponse user(Long id, String name, Role role, UserStatus status) {
+        return new com.rpgjr.piggie.model.dto.user.UserResponse(id, name, name, role, status, false, null, null);
     }
 
     @Test

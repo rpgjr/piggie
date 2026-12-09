@@ -101,6 +101,31 @@ public class TrackerMemberService {
         }).toList();
     }
 
+    private static final int INVITABLE_LIMIT = 10;
+
+    /**
+     * The people the owner can still invite whose name or username contains the search text: active Piggie accounts that
+     * are not on this tracker. Admins hold no trackers. Nothing comes back for an empty search, so the list of accounts
+     * is never handed out whole.
+     */
+    @Transactional(readOnly = true)
+    public List<com.rpgjr.piggie.model.dto.tracker.InvitableResponse> invitable(Long trackerId, String query, AuthUser caller) {
+        requireOwner(trackerId, caller);
+        requireNotLinked(trackerId);
+        String q = query == null ? "" : query.trim().toLowerCase();
+        if (q.isEmpty()) {
+            return List.of();
+        }
+        java.util.Set<Long> already = memberRepository.findAllByTrackerIdOrderByCreatedAt(trackerId).stream()
+                .map(TrackerMember::getUserId).collect(Collectors.toSet());
+        return userService.list().stream()
+                .filter(u -> u.status() == com.rpgjr.piggie.enums.UserStatus.ACTIVE && u.role() != com.rpgjr.piggie.enums.Role.ADMIN)
+                .filter(u -> !already.contains(u.id()))
+                .filter(u -> u.username().toLowerCase().contains(q) || u.displayName().toLowerCase().contains(q))
+                .limit(INVITABLE_LIMIT)
+                .map(u -> new com.rpgjr.piggie.model.dto.tracker.InvitableResponse(u.id(), u.username(), u.displayName())).toList();
+    }
+
     @Transactional
     public MemberResponse add(Long trackerId, AddMemberRequest request, AuthUser caller) {
         requireOwner(trackerId, caller);
