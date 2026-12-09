@@ -106,7 +106,11 @@ public class CategoryService {
 
     @Transactional
     public void archive(Long trackerId, Long itemId) {
-        Category category = requireInTracker(itemId, trackerId);
+        // Removing a section archives its items but leaves their budget lines, so a later save can ask again. Already gone is fine.
+        Category category = categoryRepository.findByIdAndTrackerIdAndArchivedAtIsNull(itemId, trackerId).orElse(null);
+        if (category == null) {
+            return;
+        }
         category.setArchivedAt(LocalDateTime.now(clock));
         categoryRepository.save(category);
     }
