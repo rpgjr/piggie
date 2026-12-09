@@ -51,6 +51,12 @@ public class TrackerMemberService {
                 .orElseThrow(TrackerMemberService::notFound);
     }
 
+    /** Whether this person is on the tracker. */
+    @Transactional(readOnly = true)
+    public boolean isMember(Long trackerId, Long userId) {
+        return memberRepository.findByTrackerIdAndUserId(trackerId, userId).isPresent();
+    }
+
     /** Owner or contributor, and not a read-only account. */
     public TrackerRole requireWrite(Long trackerId, AuthUser user) {
         TrackerRole role = requireMember(trackerId, user);

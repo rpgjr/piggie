@@ -20,6 +20,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import com.rpgjr.piggie.enums.BudgetCadence;
 import com.rpgjr.piggie.enums.BudgetStatus;
 import com.rpgjr.piggie.enums.CategoryGroup;
 import com.rpgjr.piggie.enums.SeriesSlots;
@@ -51,6 +52,7 @@ import com.rpgjr.piggie.repository.budget.BudgetSectionRepository;
 import com.rpgjr.piggie.service.category.CategoryService;
 import com.rpgjr.piggie.service.category.CategoryService.ItemSpec;
 import com.rpgjr.piggie.service.tracker.TrackerMemberService;
+import com.rpgjr.piggie.service.transaction.MoneyInService;
 import com.rpgjr.piggie.service.tracker.TrackerService;
 
 import lombok.RequiredArgsConstructor;
@@ -75,6 +77,7 @@ public class BudgetService {
     private final BudgetSeriesRepository seriesRepository;
     private final BudgetSeriesItemRepository seriesItemRepository;
     private final CategoryService categoryService;
+    private final MoneyInService moneyInService;
     private final TrackerService trackerService;
     private final TrackerMemberService memberService;
     private final Clock clock;
@@ -136,7 +139,7 @@ public class BudgetService {
         memberService.requireMember(trackerId, caller);
         TrackerResponse tracker = requireBudget(trackerId);
         YearMonth ym = parseMonth(month);
-        requireSlot(slot);
+        requireSlot(tracker, slot);
         BudgetPeriod stored = settle(tracker, month, slot);
         LocalDate[] range = rangeFor(tracker, ym, slot);
         return build(trackerId, month, slot, range[0], range[1], stored);
@@ -156,6 +159,10 @@ public class BudgetService {
         java.util.Set<Long> kept = new java.util.HashSet<>();
         for (PeriodRequest.ItemInput in : request.items()) {
             BudgetSection section = loadSection(trackerId, in.sectionId());
+            if (section.getKind() == CategoryGroup.INCOME) {
+                throw new ApiException(HttpStatus.BAD_REQUEST, "MONEY_IN_NOT_BUDGETED",
+                        "Money in is not budgeted. Log it in the expense tracker and it shows up here.");
+            }
             if (in.id() == null) {
                 Category made = categoryService.createItem(trackerId, section.getId(), in.name(), section.getKind(), null);
                 saveLine(period.getId(), made.getId(), in.planned());
@@ -194,9 +201,6 @@ public class BudgetService {
     public PeriodResponse createExpense(Long trackerId, String month, int slot, AuthUser caller) {
         TrackerResponse tracker = requireWritableBudget(trackerId, caller);
         BudgetPeriod period = ensurePeriod(tracker, month, slot);
-        if (lineRepository.findAllByPeriodId(period.getId()).isEmpty()) {
-            throw new ApiException(HttpStatus.BAD_REQUEST, "EMPTY_BUDGET", "Add items to this budget before creating its expense tracker.");
-        }
         publishPeriod(tracker, period, caller.id());
         return period(trackerId, month, slot, caller);
     }
@@ -247,7 +251,7 @@ public class BudgetService {
     public ApplyResponse apply(Long trackerId, String month, int slot, ApplyRequest request, AuthUser caller) {
         TrackerResponse tracker = requireWritableBudget(trackerId, caller);
         parseMonth(month);
-        requireSlot(slot);
+        requireSlot(tracker, slot);
         BudgetPeriod source = periodRepository.findByTrackerIdAndBudgetMonthAndCutoffSlot(trackerId, month, slot)
                 .orElseThrow(() -> new ApiException(HttpStatus.BAD_REQUEST, "NOT_SAVED", "Save this budget before using it for other months."));
         List<BudgetLine> sourceLines = lineRepository.findAllByPeriodId(source.getId());
@@ -256,8 +260,9 @@ public class BudgetService {
         if (sourceItems.isEmpty()) {
             throw new ApiException(HttpStatus.BAD_REQUEST, "EMPTY_BUDGET", "This budget has no items to copy.");
         }
-        List<Integer> slots = request.slots() == null || request.slots().isEmpty() ? List.of(slot) : request.slots().stream().distinct().toList();
-        slots.forEach(BudgetService::requireSlot);
+        List<Integer> slots = isMonthly(tracker) ? List.of(1)
+                : request.slots() == null || request.slots().isEmpty() ? List.of(slot) : request.slots().stream().distinct().toList();
+        slots.forEach(x -> requireSlot(tracker, x));
         List<String> applied = new ArrayList<>();
         List<String> skipped = new ArrayList<>();
 
@@ -390,7 +395,8 @@ public class BudgetService {
         BudgetPeriod p = settle(budget, ym.toString(), slot);
         if (p == null || p.getStatus() != BudgetStatus.SAVED) {
             throw new ApiException(HttpStatus.BAD_REQUEST, "NO_BUDGET_FOR_DATE",
-                    "There is no saved budget for " + label(ym.toString(), slot) + ". Save that cutoff's budget first.");
+                    "There is no saved budget for " + label(ym.toString(), slot, isMonthly(budget)) + ". Save that "
+                            + (isMonthly(budget) ? "month's" : "cutoff's") + " budget first.");
         }
         return p;
     }
@@ -407,7 +413,7 @@ public class BudgetService {
         BudgetPeriod p = savedPeriodFor(expenseTrackerId, date);
         if (sourceItemId == null || lineRepository.findByPeriodIdAndCategoryId(p.getId(), sourceItemId).isEmpty()) {
             throw new ApiException(HttpStatus.BAD_REQUEST, "ITEM_NOT_IN_CUTOFF",
-                    "That budget item is not in the budget for " + label(p.getBudgetMonth(), p.getCutoffSlot()) + ".");
+                    "That budget item is not in the budget for " + label(p.getBudgetMonth(), p.getCutoffSlot(), isMonthly(trackerService.byId(budgetOf(expenseTrackerId)))) + ".");
         }
     }
 
@@ -429,78 +435,49 @@ public class BudgetService {
         return out;
     }
 
-    /** What one saved cutoff planned to receive, with its days. */
-    public record PlannedIncome(LocalDate startsOn, LocalDate endsOn, BigDecimal planned) {
+    /** The days of one saved cutoff. */
+    public record SavedCutoff(LocalDate startsOn, LocalDate endsOn) {
     }
 
-    /** The saved cutoffs of the budget that ended before this day, with the income each planned. */
+    /** The saved cutoffs of the budget that ended before this day, and the part of a saved month that came before it. */
     @Transactional(readOnly = true)
-    public List<PlannedIncome> savedCutoffsBefore(Long expenseTrackerId, LocalDate day) {
-        List<PlannedIncome> out = new ArrayList<>();
+    public List<SavedCutoff> savedCutoffsBefore(Long expenseTrackerId, LocalDate day) {
+        List<SavedCutoff> out = new ArrayList<>();
         for (BudgetPeriod p : periodRepository.findAllByTrackerId(budgetOf(expenseTrackerId))) {
-            if (p.getStatus() != BudgetStatus.SAVED || !p.getEndsOn().isBefore(day)) {
-                continue;
+            // A monthly budget read from the middle of its month counts the days of it that came before.
+            if (p.getStatus() == BudgetStatus.SAVED && p.getStartsOn().isBefore(day)) {
+                LocalDate last = p.getEndsOn().isBefore(day) ? p.getEndsOn() : day.minusDays(1);
+                out.add(new SavedCutoff(p.getStartsOn(), last));
             }
-            List<BudgetLine> lines = lineRepository.findAllByPeriodId(p.getId());
-            Map<Long, BigDecimal> planned = lines.stream().collect(Collectors.toMap(BudgetLine::getCategoryId, BudgetLine::getPlannedAmount));
-            BigDecimal income = categoryService.byIds(planned.keySet()).stream().filter(c -> c.getGroupType() == CategoryGroup.INCOME)
-                    .map(c -> planned.get(c.getId())).reduce(BigDecimal.ZERO, BigDecimal::add);
-            out.add(new PlannedIncome(p.getStartsOn(), p.getEndsOn(), income));
         }
         return out;
     }
 
-    /** The Expense tracker's categories that belong to the budget of the cutoff this day falls in. */
+    /** The first day of the earliest budget period that overlaps this range. Earlier than the range when a monthly budget is read part way through. */
     @Transactional(readOnly = true)
-    public java.util.Set<Long> categoryIdsAt(Long expenseTrackerId, LocalDate day) {
-        BudgetPeriod p = periodRepository.findByTrackerIdAndStartsOnLessThanEqualAndEndsOnGreaterThanEqual(budgetOf(expenseTrackerId), day, day)
-                .orElse(null);
-        if (p == null) {
-            return java.util.Set.of();
-        }
-        java.util.Set<Long> sources = lineRepository.findAllByPeriodId(p.getId()).stream().map(BudgetLine::getCategoryId)
-                .collect(Collectors.toSet());
-        return categoryService.activeOf(expenseTrackerId).stream().filter(c -> sources.contains(c.getSourceCategoryId()))
-                .map(Category::getId).collect(Collectors.toSet());
+    public Optional<LocalDate> periodsStartIn(Long expenseTrackerId, LocalDate from, LocalDate to) {
+        return periodRepository.findAllByTrackerId(budgetOf(expenseTrackerId)).stream()
+                .filter(p -> !p.getEndsOn().isBefore(from) && !p.getStartsOn().isAfter(to)).map(BudgetPeriod::getStartsOn)
+                .min(LocalDate::compareTo);
     }
 
     /**
-     * Money in that matches no income item adds one to the budget of the cutoff its date falls in, planned at the amount
-     * received, and brings the Expense tracker up to date. Returns the Expense tracker's category for it. The caller has
-     * already checked that the person may write to the Expense tracker, which has the same members as the budget.
+     * The Expense tracker's categories that belong to the budgets whose days overlap this range, grouped by budget. A cutoff
+     * has one group. A whole month of a per-cutoff budget has two, one for each cutoff.
      */
-    @Transactional
-    public Long addIncomeItem(Long expenseTrackerId, LocalDate date, String name, BigDecimal amount) {
-        BudgetPeriod period = savedPeriodFor(expenseTrackerId, date);
-        Long budgetId = period.getTrackerId();
-        BudgetSection section = sections(budgetId).stream().filter(s -> s.getKind() == CategoryGroup.INCOME).findFirst()
-                .orElseThrow(() -> new ApiException(HttpStatus.BAD_REQUEST, "NO_INCOME_SECTION",
-                        "The budget has no Income section. Add one to the budget first."));
-        Category made = categoryService.createItem(budgetId, section.getId(), name, CategoryGroup.INCOME, null);
-        BudgetLine line = saveLine(period.getId(), made.getId(), amount);
-        line.setAutoAdded(true);
-        lineRepository.save(line);
-        syncExpense(trackerService.byId(budgetId), period, List.of());
-        return categoryService.linkedIdOf(expenseTrackerId, made.getId());
-    }
-
-    /**
-     * Called after an entry leaves an income item (it was deleted or moved). An item that was added by logging money in
-     * goes away with its last entry. One that was planned in the budget stays.
-     */
-    @Transactional
-    public void releaseIncomeItem(Long expenseTrackerId, Long expenseCategoryId) {
-        Category copy = categoryService.activeOf(expenseTrackerId).stream().filter(c -> c.getId().equals(expenseCategoryId)).findFirst().orElse(null);
-        if (copy == null || copy.getGroupType() != CategoryGroup.INCOME || copy.getSourceCategoryId() == null) {
-            return;
+    @Transactional(readOnly = true)
+    public List<java.util.Set<Long>> categoryGroupsIn(Long expenseTrackerId, LocalDate from, LocalDate to) {
+        List<Category> copies = categoryService.activeOf(expenseTrackerId);
+        List<java.util.Set<Long>> out = new ArrayList<>();
+        for (BudgetPeriod p : periodRepository.findAllByTrackerId(budgetOf(expenseTrackerId))) {
+            if (p.getEndsOn().isBefore(from) || p.getStartsOn().isAfter(to)) {
+                continue;
+            }
+            java.util.Set<Long> sources = lineRepository.findAllByPeriodId(p.getId()).stream().map(BudgetLine::getCategoryId)
+                    .collect(Collectors.toSet());
+            out.add(copies.stream().filter(c -> sources.contains(c.getSourceCategoryId())).map(Category::getId).collect(Collectors.toSet()));
         }
-        BudgetLine line = lineRepository.findByCategoryId(copy.getSourceCategoryId()).orElse(null);
-        if (line == null || !line.isAutoAdded() || categoryService.entryCount(copy.getId()) > 0) {
-            return;
-        }
-        lineRepository.delete(line);
-        categoryService.archive(budgetOf(expenseTrackerId), copy.getSourceCategoryId());
-        categoryService.archive(expenseTrackerId, copy.getId());
+        return out;
     }
 
     // ---- repeating budgets ----
@@ -603,9 +580,13 @@ public class BudgetService {
                 .collect(Collectors.groupingBy(Category::getSectionId));
         List<Section> out = new ArrayList<>();
         Map<CategoryGroup, BigDecimal> byKind = new LinkedHashMap<>();
+        Long expenseId = trackerService.expenseIdOf(trackerId).orElse(null);
         for (BudgetSection s : sections(trackerId)) {
-            List<Line> rows = bySection.getOrDefault(s.getId(), List.of()).stream()
-                    .map(c -> new Line(c.getId(), c.getName(), planned.get(c.getId()))).toList();
+            // Money in is not planned. Its section shows what was received in these days, under each source.
+            List<Line> rows = s.getKind() == CategoryGroup.INCOME
+                    ? received(expenseId, from, to)
+                    : bySection.getOrDefault(s.getId(), List.of()).stream()
+                            .map(c -> new Line(c.getId(), c.getName(), planned.get(c.getId()))).toList();
             BigDecimal total = rows.stream().map(Line::planned).reduce(BigDecimal.ZERO, BigDecimal::add);
             byKind.merge(s.getKind(), total, BigDecimal::add);
             out.add(new Section(s.getId(), s.getName(), s.getKind(), total, rows));
@@ -615,6 +596,13 @@ public class BudgetService {
                         .map(x -> new PeriodResponse.Repeat(x.getId(), x.getStartMonth(), x.getSlotMode())).orElse(null);
         return new PeriodResponse(month, slot, from, to, stored == null ? BudgetStatus.DRAFT : stored.getStatus(),
                 stored != null, trackerService.expenseIdOf(trackerId).orElse(null), out, totals(byKind), repeats);
+    }
+
+    private List<Line> received(Long expenseId, LocalDate from, LocalDate to) {
+        Map<String, BigDecimal> byName = expenseId == null
+                ? MoneyInService.SOURCES.stream().collect(Collectors.toMap(Function.identity(), x -> BigDecimal.ZERO, (a, b) -> a, LinkedHashMap::new))
+                : moneyInService.receivedBy(expenseId, from, to);
+        return byName.entrySet().stream().map(e -> new Line(null, e.getKey(), e.getValue())).toList();
     }
 
     private BudgetLine saveLine(Long periodId, Long categoryId, BigDecimal planned) {
@@ -636,8 +624,18 @@ public class BudgetService {
         return new Totals(income, savings, expenses, allowance, custom, income.subtract(out));
     }
 
-    /** The first cutoff runs from the 1st to the first cutoff day. The second runs on to the end of the month. */
+    private static boolean isMonthly(TrackerResponse tracker) {
+        return tracker.cadence() == BudgetCadence.MONTHLY;
+    }
+
+    /**
+     * A monthly budget is one period, the whole month, kept as slot 1. Otherwise the first cutoff runs from the 1st to the
+     * first cutoff day and the second runs on to the end of the month.
+     */
     static LocalDate[] rangeFor(TrackerResponse tracker, YearMonth ym, int slot) {
+        if (isMonthly(tracker)) {
+            return new LocalDate[] { ym.atDay(1), ym.atEndOfMonth() };
+        }
         int cutoff1 = tracker.cutoffDay1() == null ? 15 : tracker.cutoffDay1();
         LocalDate firstEnd = ym.atDay(Math.min(cutoff1, ym.lengthOfMonth()));
         return slot == 1 ? new LocalDate[] { ym.atDay(1), firstEnd } : new LocalDate[] { firstEnd.plusDays(1), ym.atEndOfMonth() };
@@ -645,7 +643,7 @@ public class BudgetService {
 
     private BudgetPeriod ensurePeriod(TrackerResponse tracker, String month, int slot) {
         YearMonth ym = parseMonth(month);
-        requireSlot(slot);
+        requireSlot(tracker, slot);
         BudgetPeriod period = periodRepository.findByTrackerIdAndBudgetMonthAndCutoffSlot(tracker.id(), month, slot).orElse(null);
         if (period == null) {
             LocalDate[] range = rangeFor(tracker, ym, slot);
@@ -699,8 +697,12 @@ public class BudgetService {
         }
     }
 
-    private static void requireSlot(int slot) {
-        if (slot != 1 && slot != 2) {
+    private static void requireSlot(TrackerResponse tracker, int slot) {
+        if (isMonthly(tracker)) {
+            if (slot != 1) {
+                throw new ApiException(HttpStatus.BAD_REQUEST, "INVALID_CUTOFF", "A monthly budget has no cutoffs.");
+            }
+        } else if (slot != 1 && slot != 2) {
             throw new ApiException(HttpStatus.BAD_REQUEST, "INVALID_CUTOFF", "The cutoff is 1 or 2.");
         }
     }
@@ -709,10 +711,10 @@ public class BudgetService {
         return value == null ? BigDecimal.ZERO : value;
     }
 
-    private static String label(String month, int slot) {
+    private static String label(String month, int slot, boolean monthly) {
         YearMonth ym = YearMonth.parse(month);
         return ym.getMonth().getDisplayName(TextStyle.SHORT, Locale.ENGLISH) + " " + ym.getYear()
-                + (slot == 1 ? ", 1st cutoff" : ", 2nd cutoff");
+                + (monthly ? "" : slot == 1 ? ", 1st cutoff" : ", 2nd cutoff");
     }
 
     private static String expenseName(String budgetName) {

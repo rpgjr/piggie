@@ -2,6 +2,7 @@ package com.rpgjr.piggie.model.dto.tracker;
 
 import java.time.LocalDateTime;
 
+import com.rpgjr.piggie.enums.BudgetCadence;
 import com.rpgjr.piggie.enums.DebtDirection;
 import com.rpgjr.piggie.enums.TrackerRole;
 import com.rpgjr.piggie.enums.TrackerScope;
@@ -23,5 +24,6 @@ public record TrackerResponse(
         TrackerRole myRole,
         boolean canEdit,
         boolean archived,
-        LocalDateTime createdAt) {
+        LocalDateTime createdAt,
+        BudgetCadence cadence) {
 }

@@ -45,7 +45,7 @@ class TrackerServiceTest {
 
     private static CreateTrackerRequest request(TrackerType type, DebtDirection direction, String counterparty,
             Integer day1, Integer day2) {
-        return new CreateTrackerRequest("  Home  ", type, null, day1, day2, direction, counterparty);
+        return new CreateTrackerRequest("  Home  ", type, null, day1, day2, direction, counterparty, null);
     }
 
     @Test

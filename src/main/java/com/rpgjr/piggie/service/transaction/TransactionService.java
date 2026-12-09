@@ -19,6 +19,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import com.rpgjr.piggie.enums.CategoryGroup;
 import com.rpgjr.piggie.enums.SpendType;
+import com.rpgjr.piggie.enums.TrackerScope;
 import com.rpgjr.piggie.enums.TrackerType;
 import com.rpgjr.piggie.enums.TransactionType;
 import com.rpgjr.piggie.exception.ApiException;
@@ -55,6 +56,8 @@ public class TransactionService {
     private final BudgetService budgetService;
     private final AccountService accountService;
     private final CategoryService categoryService;
+    private final MoneyInService moneyInService;
+    private final ReimbursementService reimbursementService;
     private final UserService userService;
     private final Clock clock;
 
@@ -70,39 +73,51 @@ public class TransactionService {
         memberService.requireMember(trackerId, caller);
         requireRange(from, to);
         SummaryResponse raw = summarize(rows(trackerId, from, to));
-        Map<Long, BigDecimal> spent = raw.byCategory().stream().filter(c -> c.categoryId() != null)
+        // A limit covers its whole budget period. Read part way through a monthly budget, the progress counts the month so far.
+        LocalDate spanFrom = budgetService.periodsStartIn(trackerId, from, to).filter(d -> d.isBefore(from)).orElse(null);
+        SummaryResponse progress = spanFrom == null ? raw : summarize(rows(trackerId, spanFrom, to));
+        Map<Long, BigDecimal> spent = progress.byCategory().stream().filter(c -> c.categoryId() != null)
                 .collect(Collectors.toMap(CategoryTotal::categoryId, CategoryTotal::total));
         List<CategoryTotal> merged = new ArrayList<>();
         // Every budgeted item shows, even before anything is spent on it.
-        java.util.Set<Long> inCutoff = budgetService.categoryIdsAt(trackerId, from);
+        List<java.util.Set<Long>> groups = budgetService.categoryGroupsIn(trackerId, from, to);
+        java.util.Set<Long> inRange = groups.stream().flatMap(java.util.Set::stream).collect(Collectors.toSet());
+        // A range over more than one budget (a month of a per-cutoff budget) shows each item once, with the cutoffs added up.
+        Map<String, CategoryTotal> byName = new java.util.LinkedHashMap<>();
         for (Category c : categoryService.activeOf(trackerId)) {
-            if (c.getGroupType() != CategoryGroup.INCOME && inCutoff.contains(c.getId())) {
-                merged.add(new CategoryTotal(c.getId(), c.getName(), spent.getOrDefault(c.getId(), BigDecimal.ZERO),
-                        c.getLimitAmount()));
+            if (c.getGroupType() != CategoryGroup.INCOME && inRange.contains(c.getId())) {
+                CategoryTotal row = new CategoryTotal(c.getId(), c.getName(), spent.getOrDefault(c.getId(), BigDecimal.ZERO),
+                        c.getLimitAmount());
+                if (groups.size() < 2) {
+                    merged.add(row);
+                } else {
+                    byName.merge(c.getName().trim().toLowerCase() + "/" + c.getGroupType(), row, (a, b) -> new CategoryTotal(a.categoryId(),
+                            a.name(), a.total().add(b.total()), a.limit() == null ? b.limit() : b.limit() == null ? a.limit() : a.limit().add(b.limit())));
+                }
             }
         }
-        raw.byCategory().stream().filter(c -> c.categoryId() == null)
+        merged.addAll(byName.values());
+        progress.byCategory().stream().filter(c -> c.categoryId() == null)
                 .forEach(c -> merged.add(new CategoryTotal(null, "Uncategorized", c.total(), null)));
         merged.sort(Comparator.comparing(CategoryTotal::total).reversed());
         BigDecimal carryover = carryover(trackerId, from);
         return new SummaryResponse(raw.income(), raw.expense(), carryover, carryover.add(raw.balance()), raw.needTotal(),
-                raw.wantTotal(), raw.badChoiceTotal(), merged);
+                raw.wantTotal(), raw.badChoiceTotal(), merged, spanFrom, reimbursementService.owedTotal(trackerId));
     }
 
     /**
-     * What the cutoffs before this day left unspent, added up. Each cutoff leaves what it planned to receive (or what it
-     * really received, if that was more) minus what was spent in it. So a cutoff nobody logged anything in passes on its
-     * whole planned income.
+     * What the cutoffs before this day left unspent, added up. Each saved cutoff leaves what was received in it minus what
+     * was spent in it.
      */
     private BigDecimal carryover(Long trackerId, LocalDate from) {
-        List<BudgetService.PlannedIncome> earlier = budgetService.savedCutoffsBefore(trackerId, from);
+        List<BudgetService.SavedCutoff> earlier = budgetService.savedCutoffsBefore(trackerId, from);
         if (earlier.isEmpty()) {
             return BigDecimal.ZERO;
         }
-        LocalDate first = earlier.stream().map(BudgetService.PlannedIncome::startsOn).min(LocalDate::compareTo).get();
+        LocalDate first = earlier.stream().map(BudgetService.SavedCutoff::startsOn).min(LocalDate::compareTo).get();
         List<Transaction> rows = rows(trackerId, first, from.minusDays(1));
         BigDecimal total = BigDecimal.ZERO;
-        for (BudgetService.PlannedIncome cutoff : earlier) {
+        for (BudgetService.SavedCutoff cutoff : earlier) {
             BigDecimal in = BigDecimal.ZERO;
             BigDecimal out = BigDecimal.ZERO;
             for (Transaction t : rows) {
@@ -111,11 +126,11 @@ public class TransactionService {
                 }
                 if (t.getType() == TransactionType.INCOME) {
                     in = in.add(t.getAmount());
-                } else if (t.getType() == TransactionType.EXPENSE) {
+                } else if (poolPaid(t)) {
                     out = out.add(t.getAmount());
                 }
             }
-            total = total.add(in.max(cutoff.planned()).subtract(out));
+            total = total.add(in.subtract(out));
         }
         return total;
     }
@@ -140,29 +155,35 @@ public class TransactionService {
     public TransactionResponse update(Long trackerId, Long id, TransactionRequest request, AuthUser caller) {
         memberService.requireWrite(trackerId, caller);
         Transaction t = load(trackerId, id);
+        if (t.getType() == TransactionType.REIMBURSEMENT) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "PAYOUT_LOCKED", "A payout cannot be edited. Delete it and make another.");
+        }
+        if (t.getReimbursedAmount().signum() > 0 && (request.type() != t.getType() || request.amount().compareTo(t.getAmount()) != 0
+                || !java.util.Objects.equals(request.paidBy(), t.getPaidBy()))) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "ALREADY_REIMBURSED",
+                    "Part of this was already paid back. Delete the payout first to change its amount or who paid.");
+        }
         budgetService.requireDateInBudget(trackerId, request.txnDate());
         requireNotTooFarAhead(request.txnDate());
-        Long before = t.getCategoryId();
         apply(t, request, trackerId, caller, LocalDateTime.now(clock));
-        TransactionResponse saved = toResponses(List.of(transactionRepository.save(t))).get(0);
-        if (before != null && !before.equals(t.getCategoryId())) {
-            budgetService.releaseIncomeItem(trackerId, before);
-        }
-        return saved;
+        return toResponses(List.of(transactionRepository.save(t))).get(0);
     }
 
     @Transactional
     public void delete(Long trackerId, Long id, AuthUser caller) {
         memberService.requireWrite(trackerId, caller);
         Transaction t = load(trackerId, id);
+        if (t.getReimbursedAmount().signum() > 0) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "ALREADY_REIMBURSED", "Part of this was already paid back. Delete the payout first.");
+        }
+        if (t.getType() == TransactionType.REIMBURSEMENT) {
+            reimbursementService.reverse(t);
+        }
         LocalDateTime now = LocalDateTime.now(clock);
         t.setDeletedAt(now);
         t.setUpdatedAt(now);
         t.setUpdatedBy(caller.id());
         transactionRepository.save(t);
-        if (t.getCategoryId() != null) {
-            budgetService.releaseIncomeItem(trackerId, t.getCategoryId());
-        }
     }
 
     // ---- helpers ----
@@ -188,21 +209,32 @@ public class TransactionService {
         }
         boolean income = r.type() == TransactionType.INCOME;
         Long categoryId = r.categoryId();
-        if (categoryId == null) {
-            if (!income) {
+        if (income) {
+            // Money in is not budgeted. It goes under a fixed source; an older entry may keep the category it already has.
+            if (categoryId == null || r.source() != null) {
+                categoryId = moneyInService.categoryIdFor(trackerId, r.source());
+            }
+        } else {
+            if (blankToNull(r.description()) == null) {
+                throw new ApiException(HttpStatus.BAD_REQUEST, "DESCRIPTION_REQUIRED", "Enter what this was.");
+            }
+            if (categoryId == null) {
                 throw new ApiException(HttpStatus.BAD_REQUEST, "CATEGORY_REQUIRED", "Choose a budget item.");
             }
-            // Money in that fits no income item becomes a new one in the budget, named after what it was.
-            categoryId = budgetService.addIncomeItem(trackerId, r.txnDate(), r.description().trim(), r.amount());
         }
         Category category = categoryService.requireInTracker(categoryId, trackerId);
-        budgetService.requireItemInCutoff(trackerId, r.txnDate(), category.getSourceCategoryId());
+        if (!income) {
+            budgetService.requireItemInCutoff(trackerId, r.txnDate(), category.getSourceCategoryId());
+        }
         // Money out can go to any item except an income one (expenses, allowance, savings, other). Money in goes to income.
         if ((category.getGroupType() == CategoryGroup.INCOME) != income) {
             throw new ApiException(HttpStatus.BAD_REQUEST, "CATEGORY_MISMATCH",
                     "That category does not fit an " + r.type().name().toLowerCase() + ".");
         }
         boolean expense = r.type() == TransactionType.EXPENSE;
+        Long paidBy = expense ? requirePayer(trackerId, r.paidBy()) : null;
+        t.setPaidBy(paidBy);
+        t.setReimbursementStatus(ReimbursementService.statusOf(t));
         t.setType(r.type());
         t.setAmount(r.amount());
         t.setTxnDate(r.txnDate());
@@ -213,6 +245,22 @@ public class TransactionService {
         t.setBadChoice(expense && Boolean.TRUE.equals(r.badChoice()));
         t.setUpdatedBy(caller.id());
         t.setUpdatedAt(now);
+    }
+
+    /** A member who paid from their own pocket has to be on a shared tracker. Null is the shared pool. */
+    private Long requirePayer(Long trackerId, Long paidBy) {
+        if (paidBy == null) {
+            return null;
+        }
+        if (trackerService.byId(trackerId).scope() != TrackerScope.SHARED || !memberService.isMember(trackerId, paidBy)) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "PAID_BY_INVALID", "Choose the shared pool or a member of this tracker.");
+        }
+        return paidBy;
+    }
+
+    /** Money the shared pool paid out: spending nobody covered personally, and payouts to members. */
+    static boolean poolPaid(Transaction t) {
+        return (t.getType() == TransactionType.EXPENSE && t.getPaidBy() == null) || t.getType() == TransactionType.REIMBURSEMENT;
     }
 
     private Transaction load(Long trackerId, Long id) {
@@ -234,14 +282,18 @@ public class TransactionService {
     private List<TransactionResponse> toResponses(List<Transaction> rows) {
         Map<Long, String> categories = rows.stream().map(Transaction::getCategoryId).filter(java.util.Objects::nonNull)
                 .distinct().collect(Collectors.toMap(Function.identity(), id -> Optional.ofNullable(categoryService.nameOf(id)).orElse("")));
-        Map<Long, String> people = rows.stream().map(Transaction::getCreatedBy).distinct()
+        Map<Long, String> people = rows.stream().flatMap(t -> java.util.stream.Stream.of(t.getCreatedBy(), t.getPaidBy())).filter(java.util.Objects::nonNull).distinct()
                 .map(id -> userService.findActiveById(id))
                 .flatMap(Optional::stream)
                 .collect(Collectors.toMap(User::getId, User::getDisplayName));
+        Map<Long, java.time.LocalDate> paidBackOn = reimbursementService.lastPayoutDates(rows.stream()
+                .filter(t -> t.getReimbursedAmount().signum() > 0).map(Transaction::getId).toList());
         return rows.stream().map(t -> new TransactionResponse(t.getId(), t.getType(), t.getAmount(), t.getTxnDate(),
                 t.getDescription(), t.getCategoryId(), t.getCategoryId() == null ? null : categories.get(t.getCategoryId()),
                 t.getSpendType(), t.isBadChoice(), t.getNote(), t.getCreatedBy(),
-                people.getOrDefault(t.getCreatedBy(), "Removed user"), t.getCreatedAt())).toList();
+                people.getOrDefault(t.getCreatedBy(), "Removed user"), t.getCreatedAt(),
+                t.getPaidBy(), t.getPaidBy() == null ? null : people.getOrDefault(t.getPaidBy(), "Removed user"), t.getReimbursementStatus(),
+                t.getReimbursedAmount(), paidBackOn.get(t.getId()))).toList();
     }
 
     /** Pure maths on the rows, kept apart so it can be tested without a database. */
@@ -251,8 +303,12 @@ public class TransactionService {
         BigDecimal need = BigDecimal.ZERO;
         BigDecimal want = BigDecimal.ZERO;
         BigDecimal bad = BigDecimal.ZERO;
+        BigDecimal poolOut = BigDecimal.ZERO;
         Map<Long, BigDecimal> byCategory = new LinkedHashMap<>();
         for (Transaction t : rows) {
+            if (poolPaid(t)) {
+                poolOut = poolOut.add(t.getAmount());
+            }
             if (t.getType() == TransactionType.INCOME) {
                 income = income.add(t.getAmount());
             } else if (t.getType() == TransactionType.EXPENSE) {
@@ -271,7 +327,7 @@ public class TransactionService {
         List<CategoryTotal> totals = byCategory.entrySet().stream()
                 .sorted(Map.Entry.<Long, BigDecimal>comparingByValue().reversed())
                 .map(e -> new CategoryTotal(e.getKey() == 0L ? null : e.getKey(), null, e.getValue(), null)).toList();
-        return new SummaryResponse(income, expense, BigDecimal.ZERO, income.subtract(expense), need, want, bad, totals);
+        return new SummaryResponse(income, expense, BigDecimal.ZERO, income.subtract(poolOut), need, want, bad, totals);
     }
 
     private static String blankToNull(String v) {

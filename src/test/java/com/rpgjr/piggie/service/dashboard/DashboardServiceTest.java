@@ -58,7 +58,7 @@ class DashboardServiceTest {
 
     private static TrackerResponse tracker(long id, String name, TrackerType type, DebtDirection direction) {
         return new TrackerResponse(id, name, type, TrackerScope.PERSONAL, null, 15, 30, direction, "Mia", 1L, null,
-                TrackerRole.OWNER, true, false, null);
+                TrackerRole.OWNER, true, false, null, null);
     }
 
     private static PeriodResponse period(Long expenseId) {

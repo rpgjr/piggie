@@ -67,6 +67,7 @@ class BudgetServiceTest {
     private BudgetSeriesRepository seriesRepo;
     private BudgetSeriesItemRepository seriesItemRepo;
     private CategoryService categories;
+    private com.rpgjr.piggie.service.transaction.MoneyInService moneyIn;
     private TrackerService trackers;
     private TrackerMemberService members;
     private BudgetService service;
@@ -88,9 +89,10 @@ class BudgetServiceTest {
         seriesRepo = mock(BudgetSeriesRepository.class);
         seriesItemRepo = mock(BudgetSeriesItemRepository.class);
         categories = mock(CategoryService.class);
+        moneyIn = mock(com.rpgjr.piggie.service.transaction.MoneyInService.class);
         trackers = mock(TrackerService.class);
         members = mock(TrackerMemberService.class);
-        service = new BudgetService(sections, periods, lines, seriesRepo, seriesItemRepo, categories, trackers, members,
+        service = new BudgetService(sections, periods, lines, seriesRepo, seriesItemRepo, categories, moneyIn, trackers, members,
                 TestSupport.clockAt("2026-12-08T00:00:00Z"));
 
         when(trackers.typeOf(BUDGET)).thenReturn(TrackerType.BUDGET);
@@ -171,9 +173,19 @@ class BudgetServiceTest {
                 .map(storedCategories::get).filter(c -> c != null && c.getArchivedAt() == null).toList());
     }
 
+    @Test
+    void aMonthlyBudgetIsOnePeriodForTheWholeMonth() {
+        TrackerResponse base = tracker(15);
+        TrackerResponse monthly = new TrackerResponse(base.id(), base.name(), base.type(), base.scope(), null, 15, 30, null, null, 1L, null,
+                TrackerRole.OWNER, true, false, null, com.rpgjr.piggie.enums.BudgetCadence.MONTHLY);
+
+        assertThat(BudgetService.rangeFor(monthly, java.time.YearMonth.of(2026, 12), 1))
+                .containsExactly(LocalDate.of(2026, 12, 1), LocalDate.of(2026, 12, 31));
+    }
+
     private static TrackerResponse tracker(int cutoff1) {
         return new TrackerResponse(BUDGET, "Monthly Budget", TrackerType.BUDGET, TrackerScope.PERSONAL, null, cutoff1, 30,
-                null, null, 1L, null, TrackerRole.OWNER, true, false, null);
+                null, null, 1L, null, TrackerRole.OWNER, true, false, null, null);
     }
 
     private static BudgetSection section(Long id, String name, CategoryGroup kind) {
@@ -188,6 +200,9 @@ class BudgetServiceTest {
     private List<ItemInput> onScreen(String month, int slot) {
         List<ItemInput> out = new ArrayList<>();
         for (PeriodResponse.Section sec : service.period(BUDGET, month, slot, ROD).sections()) {
+            if (sec.kind() == CategoryGroup.INCOME) {
+                continue; // money in is not budgeted, so it is never sent back
+            }
             for (PeriodResponse.Line l : sec.lines()) {
                 out.add(new ItemInput(l.itemId(), sec.id(), l.name(), l.planned()));
             }
@@ -241,33 +256,33 @@ class BudgetServiceTest {
 
         assertThat(response.stored()).isFalse();
         assertThat(response.sections()).hasSize(2);
-        assertThat(response.sections().get(0).lines()).isEmpty();
+        assertThat(response.sections().get(1).lines()).isEmpty();
         assertThat(response.totals().excess()).isEqualByComparingTo("0");
         verify(periods, never()).save(any());
     }
 
     @Test
     void anItemAddedToOneCutoffDoesNotAppearInAnother() {
-        add("2026-12", 1, 1, "Salary", "30000");
+        add("2026-12", 1, 2, "Salary", "30000");
 
         PeriodResponse first = service.period(BUDGET, "2026-12", 1, ROD);
         PeriodResponse second = service.period(BUDGET, "2026-12", 2, ROD);
         PeriodResponse nextMonth = service.period(BUDGET, "2027-01", 1, ROD);
 
-        assertThat(first.totals().income()).isEqualByComparingTo("30000");
-        assertThat(second.totals().income()).isEqualByComparingTo("0");
-        assertThat(nextMonth.totals().income()).isEqualByComparingTo("0");
+        assertThat(first.totals().expenses()).isEqualByComparingTo("30000");
+        assertThat(second.totals().expenses()).isEqualByComparingTo("0");
+        assertThat(nextMonth.totals().expenses()).isEqualByComparingTo("0");
     }
 
     @Test
     void twoItemsCanShareTheSameName() {
-        add("2026-12", 1, 1, "Salary", "20000");
-        add("2026-12", 1, 1, "Salary", "10000");
+        add("2026-12", 1, 2, "Salary", "20000");
+        add("2026-12", 1, 2, "Salary", "10000");
 
         PeriodResponse response = service.period(BUDGET, "2026-12", 1, ROD);
 
-        assertThat(response.sections().get(0).lines()).extracting(l -> l.name()).containsExactly("Salary", "Salary");
-        assertThat(response.totals().income()).isEqualByComparingTo("30000");
+        assertThat(response.sections().get(1).lines()).extracting(l -> l.name()).containsExactly("Salary", "Salary");
+        assertThat(response.totals().expenses()).isEqualByComparingTo("30000");
     }
 
     @Test
@@ -282,7 +297,7 @@ class BudgetServiceTest {
 
     @Test
     void anItemThatIsNotInThisCutoffIsRejected() {
-        assertThatThrownBy(() -> save("2026-12", 1, List.of(new ItemInput(999L, 1L, "Ghost", BigDecimal.ONE))))
+        assertThatThrownBy(() -> save("2026-12", 1, List.of(new ItemInput(999L, 2L, "Ghost", BigDecimal.ONE))))
                 .isInstanceOf(ApiException.class)
                 .extracting(e -> ((ApiException) e).getCode()).isEqualTo("ITEM_NOT_FOUND");
     }
@@ -355,11 +370,11 @@ class BudgetServiceTest {
     }
 
     @Test
-    void anEmptyBudgetCannotCreateAnExpenseTracker() {
-        assertThatThrownBy(() -> service.createExpense(BUDGET, "2026-12", 1, ROD))
-                .isInstanceOf(ApiException.class)
-                .extracting(e -> ((ApiException) e).getCode()).isEqualTo("EMPTY_BUDGET");
-        verify(trackers, never()).createLinkedExpense(anyLong(), anyString(), anyString());
+    void anEmptyBudgetCanCreateItsExpenseTrackerBecauseMoneyInIsNotBudgeted() {
+        PeriodResponse response = service.createExpense(BUDGET, "2026-12", 1, ROD);
+
+        assertThat(response.expenseTrackerId()).isEqualTo(77L);
+        verify(trackers, times(1)).createLinkedExpense(eq(BUDGET), anyString(), anyString());
     }
 
     @Test
@@ -401,17 +416,17 @@ class BudgetServiceTest {
 
     @Test
     void applyingCopiesToTheChosenMonthsOnlyAndGivesEachCopyItsOwnItems() {
-        add("2026-12", 1, 1, "Salary", "30000");
+        add("2026-12", 1, 2, "Salary", "30000");
         service.createExpense(BUDGET, "2026-12", 1, ROD);
 
         ApplyResponse result = service.apply(BUDGET, "2026-12", 1, new ApplyRequest(List.of("2027-01", "2027-03"), null, false, false, false, false), ROD);
 
         assertThat(result.applied()).containsExactly("2027-01/1", "2027-03/1");
-        assertThat(service.period(BUDGET, "2027-01", 1, ROD).totals().income()).isEqualByComparingTo("30000");
-        assertThat(service.period(BUDGET, "2027-02", 1, ROD).totals().income()).isEqualByComparingTo("0");
-        assertThat(service.period(BUDGET, "2027-01", 2, ROD).totals().income()).isEqualByComparingTo("0");
-        long sourceItem = service.period(BUDGET, "2026-12", 1, ROD).sections().get(0).lines().get(0).itemId();
-        long copyItem = service.period(BUDGET, "2027-01", 1, ROD).sections().get(0).lines().get(0).itemId();
+        assertThat(service.period(BUDGET, "2027-01", 1, ROD).totals().expenses()).isEqualByComparingTo("30000");
+        assertThat(service.period(BUDGET, "2027-02", 1, ROD).totals().expenses()).isEqualByComparingTo("0");
+        assertThat(service.period(BUDGET, "2027-01", 2, ROD).totals().expenses()).isEqualByComparingTo("0");
+        long sourceItem = service.period(BUDGET, "2026-12", 1, ROD).sections().get(1).lines().get(0).itemId();
+        long copyItem = service.period(BUDGET, "2027-01", 1, ROD).sections().get(1).lines().get(0).itemId();
         assertThat(copyItem).isNotEqualTo(sourceItem);
         // a budget has one expense tracker, however many cutoffs it has
         verify(trackers, times(1)).createLinkedExpense(anyLong(), anyString(), anyString());
@@ -419,17 +434,17 @@ class BudgetServiceTest {
 
     @Test
     void aMonthThatAlreadyHasABudgetIsSkippedUnlessOverwriteIsOn() {
-        add("2026-12", 1, 1, "Salary", "30000");
+        add("2026-12", 1, 2, "Salary", "30000");
         service.createExpense(BUDGET, "2026-12", 1, ROD);
-        add("2027-01", 1, 1, "Salary", "25000");
+        add("2027-01", 1, 2, "Salary", "25000");
 
         ApplyResponse kept = service.apply(BUDGET, "2026-12", 1, new ApplyRequest(List.of("2027-01"), null, false, false, false, false), ROD);
         assertThat(kept.skipped()).containsExactly("2027-01/1");
-        assertThat(service.period(BUDGET, "2027-01", 1, ROD).totals().income()).isEqualByComparingTo("25000");
+        assertThat(service.period(BUDGET, "2027-01", 1, ROD).totals().expenses()).isEqualByComparingTo("25000");
 
         ApplyResponse replaced = service.apply(BUDGET, "2026-12", 1, new ApplyRequest(List.of("2027-01"), null, false, true, false, false), ROD);
         assertThat(replaced.applied()).containsExactly("2027-01/1");
-        assertThat(service.period(BUDGET, "2027-01", 1, ROD).totals().income()).isEqualByComparingTo("30000");
+        assertThat(service.period(BUDGET, "2027-01", 1, ROD).totals().expenses()).isEqualByComparingTo("30000");
     }
 
     @Test
@@ -445,22 +460,22 @@ class BudgetServiceTest {
 
     @Test
     void applyingCanTargetBothCutoffsOrJustOne() {
-        add("2026-12", 1, 1, "Salary", "30000");
+        add("2026-12", 1, 2, "Salary", "30000");
         service.createExpense(BUDGET, "2026-12", 1, ROD);
 
         ApplyResponse both = service.apply(BUDGET, "2026-12", 1, new ApplyRequest(List.of("2026-12", "2027-01"), List.of(1, 2), false, false, false, false), ROD);
 
         // the source itself (2026-12/1) is never a target
         assertThat(both.applied()).containsExactly("2026-12/2", "2027-01/1", "2027-01/2");
-        assertThat(service.period(BUDGET, "2027-01", 2, ROD).totals().income()).isEqualByComparingTo("30000");
+        assertThat(service.period(BUDGET, "2027-01", 2, ROD).totals().expenses()).isEqualByComparingTo("30000");
 
         ApplyResponse second = service.apply(BUDGET, "2026-12", 1, new ApplyRequest(List.of("2027-02"), List.of(2), false, false, false, false), ROD);
         assertThat(second.applied()).containsExactly("2027-02/2");
-        assertThat(service.period(BUDGET, "2027-02", 1, ROD).totals().income()).isEqualByComparingTo("0");
+        assertThat(service.period(BUDGET, "2027-02", 1, ROD).totals().expenses()).isEqualByComparingTo("0");
     }
 
     private void savedSalary(String month) {
-        add(month, 1, 1, "Salary", "30000");
+        add(month, 1, 2, "Salary", "30000");
         service.createExpense(BUDGET, month, 1, ROD);
     }
 
@@ -476,11 +491,11 @@ class BudgetServiceTest {
 
         assertThat(result.repeating()).isTrue();
         // nothing is stored per future month, yet every one of them has the budget when it is looked at
-        assertThat(service.period(BUDGET, "2027-05", 1, ROD).totals().income()).isEqualByComparingTo("30000");
-        assertThat(service.period(BUDGET, "2027-05", 2, ROD).totals().income()).isEqualByComparingTo("30000");
-        assertThat(service.period(BUDGET, "2040-01", 1, ROD).totals().income()).isEqualByComparingTo("30000");
+        assertThat(service.period(BUDGET, "2027-05", 1, ROD).totals().expenses()).isEqualByComparingTo("30000");
+        assertThat(service.period(BUDGET, "2027-05", 2, ROD).totals().expenses()).isEqualByComparingTo("30000");
+        assertThat(service.period(BUDGET, "2040-01", 1, ROD).totals().expenses()).isEqualByComparingTo("30000");
         // including the other cutoff of the month it started in
-        assertThat(service.period(BUDGET, "2026-12", 2, ROD).totals().income()).isEqualByComparingTo("30000");
+        assertThat(service.period(BUDGET, "2026-12", 2, ROD).totals().expenses()).isEqualByComparingTo("30000");
     }
 
     @Test
@@ -488,7 +503,7 @@ class BudgetServiceTest {
         savedSalary("2026-12");
         repeat("2026-12", List.of(1, 2), false, false);
 
-        assertThat(service.period(BUDGET, "2026-11", 1, ROD).totals().income()).isEqualByComparingTo("0");
+        assertThat(service.period(BUDGET, "2026-11", 1, ROD).totals().expenses()).isEqualByComparingTo("0");
     }
 
     @Test
@@ -496,8 +511,8 @@ class BudgetServiceTest {
         savedSalary("2026-12");
         repeat("2026-12", List.of(1), false, false);
 
-        assertThat(service.period(BUDGET, "2027-05", 1, ROD).totals().income()).isEqualByComparingTo("30000");
-        assertThat(service.period(BUDGET, "2027-05", 2, ROD).totals().income()).isEqualByComparingTo("0");
+        assertThat(service.period(BUDGET, "2027-05", 1, ROD).totals().expenses()).isEqualByComparingTo("30000");
+        assertThat(service.period(BUDGET, "2027-05", 2, ROD).totals().expenses()).isEqualByComparingTo("0");
     }
 
     @Test
@@ -505,13 +520,13 @@ class BudgetServiceTest {
         savedSalary("2026-12");
         repeat("2026-12", List.of(1, 2), false, false);
 
-        long may = service.period(BUDGET, "2027-05", 1, ROD).sections().get(0).lines().get(0).itemId();
-        long june = service.period(BUDGET, "2027-06", 1, ROD).sections().get(0).lines().get(0).itemId();
+        long may = service.period(BUDGET, "2027-05", 1, ROD).sections().get(1).lines().get(0).itemId();
+        long june = service.period(BUDGET, "2027-06", 1, ROD).sections().get(1).lines().get(0).itemId();
         setAmount("2027-05", 1, may, "35000");
 
         assertThat(may).isNotEqualTo(june);
-        assertThat(service.period(BUDGET, "2027-05", 1, ROD).totals().income()).isEqualByComparingTo("35000");
-        assertThat(service.period(BUDGET, "2027-06", 1, ROD).totals().income()).isEqualByComparingTo("30000");
+        assertThat(service.period(BUDGET, "2027-05", 1, ROD).totals().expenses()).isEqualByComparingTo("35000");
+        assertThat(service.period(BUDGET, "2027-06", 1, ROD).totals().expenses()).isEqualByComparingTo("30000");
     }
 
     @Test
@@ -523,23 +538,23 @@ class BudgetServiceTest {
 
         service.stopSeries(BUDGET, jan.repeats().seriesId(), ROD);
 
-        assertThat(service.period(BUDGET, "2027-01", 1, ROD).totals().income()).isEqualByComparingTo("30000");
-        assertThat(service.period(BUDGET, "2027-09", 1, ROD).totals().income()).isEqualByComparingTo("0");
+        assertThat(service.period(BUDGET, "2027-01", 1, ROD).totals().expenses()).isEqualByComparingTo("30000");
+        assertThat(service.period(BUDGET, "2027-09", 1, ROD).totals().expenses()).isEqualByComparingTo("0");
         assertThat(service.period(BUDGET, "2027-01", 1, ROD).repeats()).isNull();
     }
 
     @Test
     void aRepeatLeavesCutoffsThatAlreadyHaveABudgetUnlessAskedToReplaceThem() {
         savedSalary("2026-12");
-        add("2027-02", 1, 1, "Salary", "25000");
+        add("2027-02", 1, 2, "Salary", "25000");
 
         ApplyResponse kept = repeat("2026-12", List.of(1), false, false);
         assertThat(kept.skipped()).containsExactly("2027-02/1");
-        assertThat(service.period(BUDGET, "2027-02", 1, ROD).totals().income()).isEqualByComparingTo("25000");
+        assertThat(service.period(BUDGET, "2027-02", 1, ROD).totals().expenses()).isEqualByComparingTo("25000");
 
         ApplyResponse replaced = repeat("2026-12", List.of(1), true, false);
         assertThat(replaced.applied()).containsExactly("2027-02/1");
-        assertThat(service.period(BUDGET, "2027-02", 1, ROD).totals().income()).isEqualByComparingTo("30000");
+        assertThat(service.period(BUDGET, "2027-02", 1, ROD).totals().expenses()).isEqualByComparingTo("30000");
     }
 
     @Test
@@ -561,8 +576,8 @@ class BudgetServiceTest {
     @Test
     void aPreviewShowsWhichCutoffsAlreadyHaveABudgetAndChangesNothing() {
         savedSalary("2026-12");
-        add("2027-02", 1, 1, "Salary", "25000");
-        add("2027-04", 1, 1, "Salary", "25000");
+        add("2027-02", 1, 2, "Salary", "25000");
+        add("2027-04", 1, 2, "Salary", "25000");
 
         ApplyResponse repeatPreview = service.apply(BUDGET, "2026-12", 1, new ApplyRequest(List.of(), List.of(1), true, false, false, true), ROD);
         ApplyResponse monthsPreview = service.apply(BUDGET, "2026-12", 1,
@@ -572,9 +587,9 @@ class BudgetServiceTest {
         assertThat(monthsPreview.skipped()).containsExactly("2027-02/1");
         assertThat(monthsPreview.applied()).containsExactly("2027-03/1");
         // nothing was written: no repeat exists and March is still empty
-        assertThat(service.period(BUDGET, "2030-01", 1, ROD).totals().income()).isEqualByComparingTo("0");
-        assertThat(service.period(BUDGET, "2027-03", 1, ROD).totals().income()).isEqualByComparingTo("0");
-        assertThat(service.period(BUDGET, "2027-02", 1, ROD).totals().income()).isEqualByComparingTo("25000");
+        assertThat(service.period(BUDGET, "2030-01", 1, ROD).totals().expenses()).isEqualByComparingTo("0");
+        assertThat(service.period(BUDGET, "2027-03", 1, ROD).totals().expenses()).isEqualByComparingTo("0");
+        assertThat(service.period(BUDGET, "2027-02", 1, ROD).totals().expenses()).isEqualByComparingTo("25000");
     }
 
     @Test

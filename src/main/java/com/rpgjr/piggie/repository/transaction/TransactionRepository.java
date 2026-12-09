@@ -14,4 +14,8 @@ public interface TransactionRepository extends JpaRepository<Transaction, Long> 
             Long trackerId, LocalDate from, LocalDate to);
 
     Optional<Transaction> findByIdAndTrackerIdAndDeletedAtIsNull(Long id, Long trackerId);
+
+    /** Expenses a member paid that the pool still owes them for, oldest first. */
+    List<Transaction> findByTrackerIdAndDeletedAtIsNullAndPaidByIsNotNullAndReimbursementStatusInOrderByTxnDateAscIdAsc(
+            Long trackerId, java.util.Collection<com.rpgjr.piggie.enums.ReimbursementStatus> statuses);
 }

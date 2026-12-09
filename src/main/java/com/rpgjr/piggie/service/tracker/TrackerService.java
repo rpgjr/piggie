@@ -186,6 +186,7 @@ public class TrackerService {
                 requireCutoffOrder(day1, day2);
                 tracker.setCutoffDay1(day1);
                 tracker.setCutoffDay2(day2);
+                tracker.setCadence(request.cadence() != null ? request.cadence() : com.rpgjr.piggie.enums.BudgetCadence.CUTOFF);
             }
             case DEBT -> {
                 DebtDirection direction = request.debtDirection();
@@ -212,7 +213,7 @@ public class TrackerService {
         return new TrackerResponse(t.getId(), t.getName(), t.getType(), t.getScope(), t.getDescription(),
                 t.getCutoffDay1(), t.getCutoffDay2(), t.getDebtDirection(), t.getCounterpartyName(),
                 t.getOwnerId(), t.getParentTrackerId(), role, role != null && caller != null && memberService.canWrite(role, caller), t.getArchivedAt() != null,
-                t.getCreatedAt());
+                t.getCreatedAt(), t.getCadence());
     }
 
     private static String blankToNull(String value) {

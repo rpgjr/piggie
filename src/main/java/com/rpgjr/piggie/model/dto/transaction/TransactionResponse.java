@@ -4,6 +4,7 @@ import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 
+import com.rpgjr.piggie.enums.ReimbursementStatus;
 import com.rpgjr.piggie.enums.SpendType;
 import com.rpgjr.piggie.enums.TransactionType;
 
@@ -20,5 +21,10 @@ public record TransactionResponse(
         String note,
         Long createdBy,
         String createdByName,
-        LocalDateTime createdAt) {
+        LocalDateTime createdAt,
+        Long paidBy,
+        String paidByName,
+        ReimbursementStatus reimbursementStatus,
+        BigDecimal reimbursedAmount,
+        LocalDate reimbursedOn) {
 }

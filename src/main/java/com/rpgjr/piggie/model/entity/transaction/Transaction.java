@@ -64,6 +64,10 @@ public class Transaction {
     @Column(name = "spend_type")
     private SpendType spendType;
 
+    /** Null for money paid from the shared pool. Set when a member paid for it from their own pocket. */
+    @Column(name = "paid_by")
+    private Long paidBy;
+
     @Enumerated(EnumType.STRING)
     @Column(name = "reimbursement_status", nullable = false)
     private ReimbursementStatus reimbursementStatus = ReimbursementStatus.NOT_NEEDED;

@@ -43,6 +43,10 @@ public class Tracker {
     @Column(nullable = false)
     private TrackerScope scope = TrackerScope.PERSONAL;
 
+    @Enumerated(EnumType.STRING)
+    @Column(nullable = false)
+    private com.rpgjr.piggie.enums.BudgetCadence cadence = com.rpgjr.piggie.enums.BudgetCadence.CUTOFF;
+
     @Column(name = "cutoff_day_1")
     private Integer cutoffDay1;
 
