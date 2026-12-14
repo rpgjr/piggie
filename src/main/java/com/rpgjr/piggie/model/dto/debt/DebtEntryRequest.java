@@ -14,5 +14,11 @@ public record DebtEntryRequest(
         @NotNull @DecimalMin(value = "0.01", message = "Enter an amount above zero") @Digits(integer = 12, fraction = 2, message = "Use at most 2 decimals") BigDecimal amount,
         @NotNull LocalDate entryDate,
         LocalDate dueDate,
-        @Size(max = 2000) String note) {
+        @Size(max = 2000) String note,
+        Long lenderId,
+        Long borrowerId) {
+
+    public DebtEntryRequest(String title, BigDecimal amount, LocalDate entryDate, LocalDate dueDate, String note) {
+        this(title, amount, entryDate, dueDate, note, null, null);
+    }
 }

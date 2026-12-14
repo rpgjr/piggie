@@ -58,6 +58,13 @@ public class DebtEntry {
     @Column(columnDefinition = "TEXT")
     private String note;
 
+    /** Who lent the money and who owes it back. Both are members of the tracker; null on debts made before this. */
+    @Column(name = "lender_id")
+    private Long lenderId;
+
+    @Column(name = "borrower_id")
+    private Long borrowerId;
+
     @Column(name = "created_by", nullable = false, updatable = false)
     private Long createdBy;
 

@@ -79,6 +79,12 @@ public class TrackerService {
                 .map(Tracker::getId).min(Long::compare);
     }
 
+    /** For other services: the budget an Expense tracker belongs to, or null. */
+    @Transactional(readOnly = true)
+    public Long parentIdOf(Long id) {
+        return load(id).getParentTrackerId();
+    }
+
     /** For other services: the tracker's details with no role, once access has been checked. */
     @Transactional(readOnly = true)
     public TrackerResponse byId(Long id) {

@@ -67,6 +67,8 @@ class TransactionServiceTest {
                 TestSupport.clockAt("2026-12-08T00:00:00Z"));
         when(trackers.typeOf(5L)).thenReturn(TrackerType.EXPENSE);
         when(accounts.defaultAccountId(5L)).thenReturn(9L);
+        when(accounts.countedCards(any())).thenReturn(java.util.List.of());
+        when(trackers.parentIdOf(5L)).thenReturn(1L);
         Category spending = new Category();
         spending.setGroupType(CategoryGroup.EXPENSE);
         Category salary = new Category();
@@ -245,6 +247,18 @@ class TransactionServiceTest {
 
         assertThat(t.getDeletedAt()).isNotNull();
         verify(repo, never()).delete(any(Transaction.class));
+    }
+
+    @Test
+    void cardsCountedInTheBalanceAddToTheRangeThatHoldsToday() {
+        AccountService accounts = mock(AccountService.class);
+        when(accounts.countedCards(1L)).thenReturn(java.util.List.of(new com.rpgjr.piggie.model.dto.account.AccountResponse(3L, "BPI", com.rpgjr.piggie.enums.AccountType.BANK, new BigDecimal("3000"), true, false)));
+        when(accounts.defaultAccountId(5L)).thenReturn(9L);
+        TransactionService withCards = new TransactionService(repo, members, trackers, budget, accounts, categories, moneyIn, reimbursements,
+                mock(UserService.class), TestSupport.clockAt("2026-12-08T00:00:00Z"));
+
+        assertThat(withCards.summary(5L, LocalDate.of(2026, 12, 1), LocalDate.of(2026, 12, 15), ROD).balance()).isEqualByComparingTo("3000");
+        assertThat(withCards.summary(5L, LocalDate.of(2026, 12, 16), LocalDate.of(2026, 12, 31), ROD).balance()).isEqualByComparingTo("0");
     }
 
     @Test

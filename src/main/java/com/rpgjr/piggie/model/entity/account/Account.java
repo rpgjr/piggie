@@ -17,7 +17,7 @@ import lombok.Getter;
 import lombok.NoArgsConstructor;
 import lombok.Setter;
 
-/** Where money sits. Every tracker starts with one Cash account that transactions use until accounts get their own screen. */
+/** Where money sits: a cash, bank, e-wallet or card account. opening_balance is the balance a person keeps up to date. */
 @Entity
 @Table(name = "accounts")
 @Getter
@@ -41,6 +41,14 @@ public class Account {
 
     @Column(name = "opening_balance", nullable = false, precision = 14, scale = 2)
     private BigDecimal openingBalance = BigDecimal.ZERO;
+
+    /** Counted in the Balance of the budget's expense tracker. The column keeps its first name. */
+    @Column(name = "include_in_income", nullable = false)
+    private boolean includeInBalance;
+
+    /** Also shown in the budget's summary. Only set when includeInBalance is. */
+    @Column(name = "include_in_budget", nullable = false)
+    private boolean includeInBudget;
 
     @Column(name = "archived_at")
     private LocalDateTime archivedAt;

@@ -7,6 +7,7 @@ import java.time.LocalDateTime;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.stream.Collectors;
 
 import org.springframework.http.HttpStatus;
@@ -20,6 +21,7 @@ import com.rpgjr.piggie.model.dto.auth.AuthUser;
 import com.rpgjr.piggie.model.dto.debt.DebtEntryRequest;
 import com.rpgjr.piggie.model.dto.debt.DebtPaymentRequest;
 import com.rpgjr.piggie.model.dto.debt.DebtResponse;
+import com.rpgjr.piggie.model.dto.debt.DebtSettleRequest;
 import com.rpgjr.piggie.model.dto.debt.DebtResponse.Entry;
 import com.rpgjr.piggie.model.dto.debt.DebtResponse.Payment;
 import com.rpgjr.piggie.model.dto.debt.DebtResponse.Summary;
@@ -47,7 +49,7 @@ public class DebtService {
     public DebtResponse list(Long trackerId, AuthUser caller) {
         memberService.requireMember(trackerId, caller);
         trackerService.requireType(trackerId, TrackerType.DEBT);
-        return build(trackerId);
+        return build(trackerId, caller);
     }
 
     @Transactional
@@ -56,7 +58,10 @@ public class DebtService {
         if (request.dueDate() != null && request.dueDate().isBefore(request.entryDate())) {
             throw new ApiException(HttpStatus.BAD_REQUEST, "INVALID_DUE_DATE", "The due date cannot come before the date of the debt.");
         }
+        requireParties(trackerId, request.lenderId(), request.borrowerId());
         DebtEntry e = new DebtEntry();
+        e.setLenderId(request.lenderId());
+        e.setBorrowerId(request.borrowerId());
         e.setTrackerId(trackerId);
         e.setTitle(request.title().trim());
         e.setAmount(request.amount());
@@ -68,7 +73,30 @@ public class DebtService {
         e.setCreatedAt(now);
         e.setUpdatedAt(now);
         entryRepository.save(e);
-        return build(trackerId);
+        return build(trackerId, caller);
+    }
+
+    /** Changes a debt. The amount cannot drop below what was already paid, and the status follows the new amount. */
+    @Transactional
+    public DebtResponse updateEntry(Long trackerId, Long entryId, DebtEntryRequest request, AuthUser caller) {
+        requireWritableDebt(trackerId, caller);
+        DebtEntry e = load(trackerId, entryId);
+        if (request.dueDate() != null && request.dueDate().isBefore(request.entryDate())) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "INVALID_DUE_DATE", "The due date cannot come before the date of the debt.");
+        }
+        if (request.amount().compareTo(e.getAmountPaid()) < 0) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "BELOW_PAID", "The amount cannot be less than what is already paid.");
+        }
+        requireParties(trackerId, request.lenderId(), request.borrowerId());
+        e.setTitle(request.title().trim());
+        e.setAmount(request.amount());
+        e.setEntryDate(request.entryDate());
+        e.setDueDate(request.dueDate());
+        e.setNote(blankToNull(request.note()));
+        e.setLenderId(request.lenderId());
+        e.setBorrowerId(request.borrowerId());
+        recompute(e, caller.id());
+        return build(trackerId, caller);
     }
 
     @Transactional
@@ -78,7 +106,7 @@ public class DebtService {
         e.setDeletedAt(LocalDateTime.now(clock));
         e.setUpdatedBy(caller.id());
         entryRepository.save(e);
-        return build(trackerId);
+        return build(trackerId, caller);
     }
 
     @Transactional
@@ -90,7 +118,82 @@ public class DebtService {
             throw new ApiException(HttpStatus.BAD_REQUEST, "OVER_PAYMENT", "That is more than what is left to pay.");
         }
         savePayment(e, request.amount(), request.paidOn(), request.note(), caller);
-        return build(trackerId);
+        return build(trackerId, caller);
+    }
+
+    /**
+     * Settles several debts with one payment. The amount is spread over them oldest first, each taking at most what it still
+     * owes, so paying less than the total leaves the rest open. The debts must all go the same way (same lender and borrower).
+     */
+    @Transactional
+    public DebtResponse settle(Long trackerId, DebtSettleRequest request, AuthUser caller) {
+        requireWritableDebt(trackerId, caller);
+        List<DebtEntry> chosen = request.entryIds().stream().distinct().map(id -> load(trackerId, id))
+                .sorted(Comparator.comparing(DebtEntry::getEntryDate).thenComparing(DebtEntry::getId)).toList();
+        DebtEntry first = chosen.get(0);
+        boolean sameWay = chosen.stream().allMatch(e -> Objects.equals(e.getLenderId(), first.getLenderId())
+                && Objects.equals(e.getBorrowerId(), first.getBorrowerId()));
+        if (!sameWay) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "MIXED_DIRECTIONS", "Pick debts that go the same way.");
+        }
+        BigDecimal open = chosen.stream().map(e -> e.getAmount().subtract(e.getAmountPaid())).reduce(BigDecimal.ZERO, BigDecimal::add);
+        if (open.signum() <= 0) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "ALREADY_PAID", "These debts are already paid.");
+        }
+        if (request.amount().compareTo(open) > 0) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "OVER_PAYMENT", "That is more than what is left to pay.");
+        }
+        spread(chosen, request.amount(), request.paidOn(), request.note(), caller);
+        return build(trackerId, caller);
+    }
+
+    /**
+     * Cancels debts against each other. Two people owe each other: the chosen debts one way and the other way each get the
+     * same amount as a payment, so what is owed shrinks on both sides. The amount cannot be more than either side owes.
+     */
+    @Transactional
+    public DebtResponse offset(Long trackerId, DebtSettleRequest request, AuthUser caller) {
+        requireWritableDebt(trackerId, caller);
+        List<DebtEntry> chosen = request.entryIds().stream().distinct().map(id -> load(trackerId, id))
+                .sorted(Comparator.comparing(DebtEntry::getEntryDate).thenComparing(DebtEntry::getId)).toList();
+        DebtEntry first = chosen.get(0);
+        if (first.getLenderId() == null || first.getBorrowerId() == null) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "PARTIES_REQUIRED", "Offsetting needs debts between two people.");
+        }
+        List<DebtEntry> forward = chosen.stream().filter(e -> Objects.equals(e.getLenderId(), first.getLenderId())
+                && Objects.equals(e.getBorrowerId(), first.getBorrowerId())).toList();
+        List<DebtEntry> back = chosen.stream().filter(e -> Objects.equals(e.getLenderId(), first.getBorrowerId())
+                && Objects.equals(e.getBorrowerId(), first.getLenderId())).toList();
+        if (forward.isEmpty() || back.isEmpty() || forward.size() + back.size() != chosen.size()) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "NOT_OPPOSITE", "Pick debts that go both ways between the same two people.");
+        }
+        BigDecimal canCancel = owedOn(forward).min(owedOn(back));
+        if (canCancel.signum() <= 0) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "ALREADY_PAID", "These debts are already paid.");
+        }
+        if (request.amount().compareTo(canCancel) > 0) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "OVER_PAYMENT", "The most that can be cancelled is what the smaller side owes.");
+        }
+        String note = blankToNull(request.note()) == null ? "Offset against debts the other way" : request.note().trim();
+        spread(forward, request.amount(), request.paidOn(), note, caller);
+        spread(back, request.amount(), request.paidOn(), note, caller);
+        return build(trackerId, caller);
+    }
+
+    private static BigDecimal owedOn(List<DebtEntry> list) {
+        return list.stream().map(e -> e.getAmount().subtract(e.getAmountPaid())).reduce(BigDecimal.ZERO, BigDecimal::add);
+    }
+
+    /** Pays the amount over the debts oldest first, each taking at most what it still owes. */
+    private void spread(List<DebtEntry> debts, BigDecimal amount, LocalDate paidOn, String note, AuthUser caller) {
+        BigDecimal left = amount;
+        for (DebtEntry e : debts) {
+            BigDecimal share = left.min(e.getAmount().subtract(e.getAmountPaid()));
+            if (share.signum() > 0) {
+                savePayment(e, share, paidOn, note, caller);
+                left = left.subtract(share);
+            }
+        }
     }
 
     /** One click: pays whatever is left on the entry, today. */
@@ -103,7 +206,7 @@ public class DebtService {
             throw new ApiException(HttpStatus.BAD_REQUEST, "ALREADY_PAID", "This debt is already paid.");
         }
         savePayment(e, remaining, LocalDate.now(clock), null, caller);
-        return build(trackerId);
+        return build(trackerId, caller);
     }
 
     /** A payment entered by mistake stops counting. The entry reopens if it was marked paid. */
@@ -117,7 +220,7 @@ public class DebtService {
         p.setVoidedAt(LocalDateTime.now(clock));
         paymentRepository.save(p);
         recompute(e, caller.id());
-        return build(trackerId);
+        return build(trackerId, caller);
     }
 
     // ---- helpers ----
@@ -154,7 +257,25 @@ public class DebtService {
         return paid.signum() > 0 ? DebtStatus.PARTIAL : DebtStatus.UNPAID;
     }
 
-    private DebtResponse build(Long trackerId) {
+    /** A debt between members names both, they are different people, and both are on the tracker. Neither is also fine (an older style debt). */
+    private void requireParties(Long trackerId, Long lenderId, Long borrowerId) {
+        if (lenderId == null && borrowerId == null) {
+            return;
+        }
+        if (lenderId == null || borrowerId == null) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "PARTIES_REQUIRED", "Choose who lent it and who owes it.");
+        }
+        if (lenderId.equals(borrowerId)) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "SAME_PERSON", "The person who lent it and the person who owes it must be different.");
+        }
+        if (!memberService.isMember(trackerId, lenderId) || !memberService.isMember(trackerId, borrowerId)) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "NOT_A_MEMBER", "Both people must be members of this tracker.");
+        }
+    }
+
+    private DebtResponse build(Long trackerId, AuthUser caller) {
+        Map<Long, String> names = memberService.list(trackerId, caller).stream()
+                .collect(Collectors.toMap(m -> m.userId(), m -> m.displayName(), (a, b) -> a));
         List<DebtEntry> entries = entryRepository.findAllByTrackerIdAndDeletedAtIsNullOrderByEntryDateDescIdDesc(trackerId);
         Map<Long, List<DebtPayment>> payments = entries.isEmpty() ? Map.of()
                 : paymentRepository.findAllByEntryIdInAndVoidedAtIsNullOrderByPaidOnDescIdDesc(
@@ -163,19 +284,22 @@ public class DebtService {
         List<Entry> rows = entries.stream().map(e -> new Entry(e.getId(), e.getTitle(), e.getAmount(), e.getAmountPaid(),
                 e.getAmount().subtract(e.getAmountPaid()), e.getEntryDate(), e.getDueDate(), e.getStatus(),
                 e.getStatus() != DebtStatus.PAID && e.getDueDate() != null && e.getDueDate().isBefore(today), e.getPaidOn(), e.getNote(),
-                payments.getOrDefault(e.getId(), List.of()).stream().map(p -> new Payment(p.getId(), p.getAmount(), p.getPaidOn(), p.getNote())).toList()))
+                payments.getOrDefault(e.getId(), List.of()).stream().map(p -> new Payment(p.getId(), p.getAmount(), p.getPaidOn(), p.getNote())).toList(),
+                e.getLenderId(), names.get(e.getLenderId()), e.getBorrowerId(), names.get(e.getBorrowerId())))
                 .sorted(Comparator.comparing((Entry r) -> r.status() == DebtStatus.PAID)
                         .thenComparing(Entry::dueDate, Comparator.nullsLast(Comparator.naturalOrder())))
                 .toList();
-        return new DebtResponse(summarize(rows), rows);
+        return new DebtResponse(summarize(rows, caller.id()), rows);
     }
 
-    static Summary summarize(List<Entry> rows) {
+    static Summary summarize(List<Entry> rows, Long me) {
         BigDecimal total = rows.stream().map(Entry::amount).reduce(BigDecimal.ZERO, BigDecimal::add);
         BigDecimal paid = rows.stream().map(Entry::amountPaid).reduce(BigDecimal.ZERO, BigDecimal::add);
         int open = (int) rows.stream().filter(r -> r.status() != DebtStatus.PAID).count();
         int overdue = (int) rows.stream().filter(Entry::overdue).count();
-        return new Summary(total, paid, total.subtract(paid), open, overdue);
+        BigDecimal owedToMe = rows.stream().filter(r -> me.equals(r.lenderId())).map(Entry::remaining).reduce(BigDecimal.ZERO, BigDecimal::add);
+        BigDecimal iOwe = rows.stream().filter(r -> me.equals(r.borrowerId())).map(Entry::remaining).reduce(BigDecimal.ZERO, BigDecimal::add);
+        return new Summary(total, paid, total.subtract(paid), open, overdue, owedToMe, iOwe);
     }
 
     private DebtEntry load(Long trackerId, Long entryId) {

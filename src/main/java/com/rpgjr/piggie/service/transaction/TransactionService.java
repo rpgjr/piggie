@@ -101,8 +101,20 @@ public class TransactionService {
                 .forEach(c -> merged.add(new CategoryTotal(null, "Uncategorized", c.total(), null)));
         merged.sort(Comparator.comparing(CategoryTotal::total).reversed());
         BigDecimal carryover = carryover(trackerId, from);
-        return new SummaryResponse(raw.income(), raw.expense(), carryover, carryover.add(raw.balance()), raw.needTotal(),
-                raw.wantTotal(), raw.badChoiceTotal(), merged, spanFrom, reimbursementService.owedTotal(trackerId));
+        List<SummaryResponse.CardBalance> cards = countedCards(trackerId, from, to);
+        BigDecimal cardTotal = cards.stream().map(SummaryResponse.CardBalance::balance).reduce(BigDecimal.ZERO, BigDecimal::add);
+        return new SummaryResponse(raw.income(), raw.expense(), carryover, carryover.add(raw.balance()).add(cardTotal), raw.needTotal(),
+                raw.wantTotal(), raw.badChoiceTotal(), merged, spanFrom, reimbursementService.owedTotal(trackerId), cards);
+    }
+
+    /** Cards the budget counts in the balance add their balance to the range that holds today. */
+    private List<SummaryResponse.CardBalance> countedCards(Long trackerId, LocalDate from, LocalDate to) {
+        LocalDate today = LocalDate.now(clock);
+        Long budgetId = trackerService.parentIdOf(trackerId);
+        if (budgetId == null || today.isBefore(from) || today.isAfter(to)) {
+            return List.of();
+        }
+        return accountService.countedCards(budgetId).stream().map(c -> new SummaryResponse.CardBalance(c.name(), c.balance())).toList();
     }
 
     /**

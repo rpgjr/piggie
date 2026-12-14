@@ -20,11 +20,21 @@ public record SummaryResponse(
         BigDecimal badChoiceTotal,
         List<CategoryTotal> byCategory,
         LocalDate progressFrom,
-        BigDecimal owedToMembers) {
+        BigDecimal owedToMembers,
+        List<CardBalance> cards) {
 
     public SummaryResponse(BigDecimal income, BigDecimal expense, BigDecimal carryover, BigDecimal balance, BigDecimal needTotal,
             BigDecimal wantTotal, BigDecimal badChoiceTotal, List<CategoryTotal> byCategory) {
-        this(income, expense, carryover, balance, needTotal, wantTotal, badChoiceTotal, byCategory, null, BigDecimal.ZERO);
+        this(income, expense, carryover, balance, needTotal, wantTotal, badChoiceTotal, byCategory, null, BigDecimal.ZERO, List.of());
+    }
+
+    public SummaryResponse(BigDecimal income, BigDecimal expense, BigDecimal carryover, BigDecimal balance, BigDecimal needTotal,
+            BigDecimal wantTotal, BigDecimal badChoiceTotal, List<CategoryTotal> byCategory, LocalDate progressFrom, BigDecimal owedToMembers) {
+        this(income, expense, carryover, balance, needTotal, wantTotal, badChoiceTotal, byCategory, progressFrom, owedToMembers, List.of());
+    }
+
+    /** A card whose balance is part of the balance. */
+    public record CardBalance(String name, BigDecimal balance) {
     }
 
     /** limit is the budgeted amount for the item, or null for a category with no limit. */

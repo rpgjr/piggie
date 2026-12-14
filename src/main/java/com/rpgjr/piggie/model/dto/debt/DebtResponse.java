@@ -9,7 +9,11 @@ import com.rpgjr.piggie.enums.DebtStatus;
 /** A Debt tracker: the totals first, then every IOU with its payments. */
 public record DebtResponse(Summary summary, List<Entry> entries) {
 
-    public record Summary(BigDecimal total, BigDecimal paid, BigDecimal remaining, int openCount, int overdueCount) {
+    public record Summary(BigDecimal total, BigDecimal paid, BigDecimal remaining, int openCount, int overdueCount, BigDecimal owedToMe, BigDecimal iOwe) {
+
+        public Summary(BigDecimal total, BigDecimal paid, BigDecimal remaining, int openCount, int overdueCount) {
+            this(total, paid, remaining, openCount, overdueCount, BigDecimal.ZERO, BigDecimal.ZERO);
+        }
     }
 
     public record Entry(
@@ -24,7 +28,11 @@ public record DebtResponse(Summary summary, List<Entry> entries) {
             boolean overdue,
             LocalDate paidOn,
             String note,
-            List<Payment> payments) {
+            List<Payment> payments,
+            Long lenderId,
+            String lenderName,
+            Long borrowerId,
+            String borrowerName) {
     }
 
     public record Payment(Long id, BigDecimal amount, LocalDate paidOn, String note) {
