@@ -64,6 +64,10 @@ public class Transaction {
     @Column(name = "spend_type")
     private SpendType spendType;
 
+    /** The card the expense was paid with, from the budget's cards. Null is cash. */
+    @Column(name = "paid_with_account_id")
+    private Long paidWithAccountId;
+
     /** Null for money paid from the shared pool. Set when a member paid for it from their own pocket. */
     @Column(name = "paid_by")
     private Long paidBy;

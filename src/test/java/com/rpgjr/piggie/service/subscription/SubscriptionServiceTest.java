@@ -18,7 +18,7 @@ class SubscriptionServiceTest {
     private static Item item(String amount, BillingCycle cycle, SubscriptionStatus status) {
         BigDecimal a = new BigDecimal(amount);
         return new Item(1L, "x", a, cycle, SubscriptionService.monthlyCost(a, cycle), LocalDate.of(2026, 12, 20), 12, false, status,
-                LocalDate.of(2026, 1, 1));
+                LocalDate.of(2026, 1, 1), List.of());
     }
 
     @Test

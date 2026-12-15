@@ -20,6 +20,11 @@ public record SubscriptionsResponse(BigDecimal monthlyTotal, BigDecimal yearlyTo
             long daysUntilDue,
             boolean overdue,
             SubscriptionStatus status,
-            LocalDate startedOn) {
+            LocalDate startedOn,
+            List<Payment> payments) {
+    }
+
+    /** One payment made: the due date it covered, the amount and the day it was paid. */
+    public record Payment(Long id, LocalDate dueDate, BigDecimal amount, LocalDate paidOn) {
     }
 }

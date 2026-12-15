@@ -195,14 +195,9 @@ public class TrackerService {
                 tracker.setCadence(request.cadence() != null ? request.cadence() : com.rpgjr.piggie.enums.BudgetCadence.CUTOFF);
             }
             case DEBT -> {
-                DebtDirection direction = request.debtDirection();
-                String counterparty = blankToNull(request.counterpartyName());
-                if (direction == null || counterparty == null) {
-                    throw new ApiException(HttpStatus.BAD_REQUEST, "DEBT_DETAILS_REQUIRED",
-                            "A debt tracker needs a direction and who it is with.");
-                }
-                tracker.setDebtDirection(direction);
-                tracker.setCounterpartyName(counterparty);
+                // A debt tracker is shared with the person picked at creation, so money goes both ways and no direction is asked.
+                tracker.setDebtDirection(request.debtDirection() != null ? request.debtDirection() : DebtDirection.OWED_TO_ME);
+                tracker.setCounterpartyName(blankToNull(request.counterpartyName()));
             }
             default -> {
             }

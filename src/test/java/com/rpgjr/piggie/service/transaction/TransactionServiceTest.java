@@ -252,13 +252,38 @@ class TransactionServiceTest {
     @Test
     void cardsCountedInTheBalanceAddToTheRangeThatHoldsToday() {
         AccountService accounts = mock(AccountService.class);
-        when(accounts.countedCards(1L)).thenReturn(java.util.List.of(new com.rpgjr.piggie.model.dto.account.AccountResponse(3L, "BPI", com.rpgjr.piggie.enums.AccountType.BANK, new BigDecimal("3000"), true, false)));
+        when(accounts.countedCards(1L)).thenReturn(java.util.List.of(new com.rpgjr.piggie.model.dto.account.AccountResponse(3L, "BPI", com.rpgjr.piggie.enums.AccountType.BANK, new BigDecimal("3000"), true, false, null, null)));
         when(accounts.defaultAccountId(5L)).thenReturn(9L);
         TransactionService withCards = new TransactionService(repo, members, trackers, budget, accounts, categories, moneyIn, reimbursements,
                 mock(UserService.class), TestSupport.clockAt("2026-12-08T00:00:00Z"));
 
         assertThat(withCards.summary(5L, LocalDate.of(2026, 12, 1), LocalDate.of(2026, 12, 15), ROD).balance()).isEqualByComparingTo("3000");
         assertThat(withCards.summary(5L, LocalDate.of(2026, 12, 16), LocalDate.of(2026, 12, 31), ROD).balance()).isEqualByComparingTo("0");
+    }
+
+    @Test
+    void spendingIsTotalledByCashAndByCreditCardWithItsLimit() {
+        AccountService accounts = mock(AccountService.class);
+        var visa = new com.rpgjr.piggie.model.dto.account.AccountResponse(7L, "Visa", com.rpgjr.piggie.enums.AccountType.CREDIT_CARD,
+                BigDecimal.ZERO, false, false, new BigDecimal("50000"), 30);
+        when(accounts.activeOf(1L)).thenReturn(java.util.List.of(visa));
+        when(accounts.byIds(org.mockito.ArgumentMatchers.anyCollection())).thenReturn(java.util.List.of(visa));
+        Transaction cash = row(TransactionType.EXPENSE, "100", 1L, null, false);
+        Transaction card = row(TransactionType.EXPENSE, "2500", 1L, null, false);
+        card.setPaidWithAccountId(7L);
+        when(repo.findByTrackerIdAndDeletedAtIsNullAndTxnDateBetweenOrderByTxnDateDescIdDesc(5L, LocalDate.of(2026, 12, 1), LocalDate.of(2026, 12, 15)))
+                .thenReturn(List.of(cash, card));
+        TransactionService withCards = new TransactionService(repo, members, trackers, budget, accounts, categories, moneyIn, reimbursements,
+                mock(UserService.class), TestSupport.clockAt("2026-12-08T00:00:00Z"));
+
+        var paidWith = withCards.summary(5L, LocalDate.of(2026, 12, 1), LocalDate.of(2026, 12, 15), ROD).paidWith();
+
+        assertThat(paidWith).hasSize(2);
+        assertThat(paidWith.get(0).name()).isEqualTo("Cash");
+        assertThat(paidWith.get(0).total()).isEqualByComparingTo("100");
+        assertThat(paidWith.get(1).total()).isEqualByComparingTo("2500");
+        assertThat(paidWith.get(1).creditLimit()).isEqualByComparingTo("50000");
+        assertThat(paidWith.get(1).targetPercent()).isEqualTo(30);
     }
 
     @Test

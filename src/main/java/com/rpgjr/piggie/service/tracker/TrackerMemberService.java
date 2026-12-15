@@ -132,6 +132,21 @@ public class TrackerMemberService {
                 .map(u -> new com.rpgjr.piggie.model.dto.tracker.InvitableResponse(u.id(), u.username(), u.displayName())).toList();
     }
 
+    /** Active accounts matching the search, for choosing who a new debt tracker is shared with. Never the caller. */
+    @Transactional(readOnly = true)
+    public List<com.rpgjr.piggie.model.dto.tracker.InvitableResponse> people(String query, AuthUser caller) {
+        String q = query == null ? "" : query.trim().toLowerCase();
+        if (q.isEmpty()) {
+            return List.of();
+        }
+        return userService.list().stream()
+                .filter(u -> u.status() == com.rpgjr.piggie.enums.UserStatus.ACTIVE && u.role() != com.rpgjr.piggie.enums.Role.ADMIN)
+                .filter(u -> !u.id().equals(caller.id()))
+                .filter(u -> u.username().toLowerCase().contains(q) || u.displayName().toLowerCase().contains(q))
+                .limit(INVITABLE_LIMIT)
+                .map(u -> new com.rpgjr.piggie.model.dto.tracker.InvitableResponse(u.id(), u.username(), u.displayName())).toList();
+    }
+
     @Transactional
     public MemberResponse add(Long trackerId, AddMemberRequest request, AuthUser caller) {
         requireOwner(trackerId, caller);

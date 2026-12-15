@@ -58,4 +58,28 @@ class InstallmentServiceTest {
         assertThat(r.payments().get(1).status()).isEqualTo(PaymentStatus.OVERDUE);
         assertThat(r.payments().get(2).status()).isEqualTo(PaymentStatus.OVERDUE);
     }
+
+    @Test
+    void aFixedMonthlyPaymentGivesTheMonthsAndTheLastOneTakesWhatIsLeft() {
+        List<InstallmentPayment> rows = InstallmentService.scheduleFixed(1L, new BigDecimal("10000.00"), new BigDecimal("3000"), 4, LocalDate.of(2026, 12, 15), 15);
+
+        assertThat(rows).extracting(InstallmentPayment::getAmountDue).usingComparatorForType(BigDecimal::compareTo, BigDecimal.class)
+                .containsExactly(new BigDecimal("3000"), new BigDecimal("3000"), new BigDecimal("3000"), new BigDecimal("1000.00"));
+    }
+
+    @Test
+    void aSplitMonthDividesBetweenTheMembersAndAddsUpExactly() {
+        InstallmentPayment month = new InstallmentPayment();
+        month.setId(9L);
+        month.setAmountDue(new BigDecimal("1000.01"));
+        var people = List.of(
+                new com.rpgjr.piggie.model.dto.tracker.MemberResponse(1L, "ana", "Ana", com.rpgjr.piggie.enums.TrackerRole.OWNER),
+                new com.rpgjr.piggie.model.dto.tracker.MemberResponse(2L, "rod", "Rod", com.rpgjr.piggie.enums.TrackerRole.CONTRIBUTOR));
+
+        var shares = InstallmentService.sharesOf(List.of(month), people);
+
+        assertThat(shares).hasSize(2);
+        assertThat(shares.get(0).getAmountDue()).isEqualByComparingTo("500.00");
+        assertThat(shares.get(1).getAmountDue()).isEqualByComparingTo("500.01");
+    }
 }

@@ -26,5 +26,7 @@ public record TransactionResponse(
         String paidByName,
         ReimbursementStatus reimbursementStatus,
         BigDecimal reimbursedAmount,
-        LocalDate reimbursedOn) {
+        LocalDate reimbursedOn,
+        Long paidWithId,
+        String paidWithName) {
 }

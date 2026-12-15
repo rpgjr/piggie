@@ -25,7 +25,9 @@ public record PlanResponse(
         LocalDate nextDueDate,
         BigDecimal nextDueAmount,
         int overdueCount,
-        List<Payment> payments) {
+        List<Payment> payments,
+        boolean split,
+        LocalDate purchasedOn) {
 
     public record Payment(
             Long id,
@@ -34,6 +36,11 @@ public record PlanResponse(
             BigDecimal amountDue,
             BigDecimal amountPaid,
             LocalDate paidOn,
-            PaymentStatus status) {
+            PaymentStatus status,
+            List<Share> shares) {
+    }
+
+    /** One member's part of a month. paidOn is null until they pay it. */
+    public record Share(Long userId, String name, BigDecimal amountDue, LocalDate paidOn) {
     }
 }

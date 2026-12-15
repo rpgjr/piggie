@@ -8,6 +8,8 @@ import java.time.LocalDateTime;
 import java.time.temporal.ChronoUnit;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Map;
+import java.util.stream.Collectors;
 
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
@@ -22,7 +24,10 @@ import com.rpgjr.piggie.model.dto.subscription.StatusRequest;
 import com.rpgjr.piggie.model.dto.subscription.SubscriptionRequest;
 import com.rpgjr.piggie.model.dto.subscription.SubscriptionsResponse;
 import com.rpgjr.piggie.model.dto.subscription.SubscriptionsResponse.Item;
+import com.rpgjr.piggie.model.dto.subscription.SubscriptionsResponse.Payment;
 import com.rpgjr.piggie.model.entity.subscription.Subscription;
+import com.rpgjr.piggie.model.entity.subscription.SubscriptionPayment;
+import com.rpgjr.piggie.repository.subscription.SubscriptionPaymentRepository;
 import com.rpgjr.piggie.repository.subscription.SubscriptionRepository;
 import com.rpgjr.piggie.service.tracker.TrackerMemberService;
 import com.rpgjr.piggie.service.tracker.TrackerService;
@@ -35,6 +40,7 @@ import lombok.RequiredArgsConstructor;
 public class SubscriptionService {
 
     private final SubscriptionRepository subscriptionRepository;
+    private final SubscriptionPaymentRepository paymentRepository;
     private final TrackerMemberService memberService;
     private final TrackerService trackerService;
     private final Clock clock;
@@ -76,9 +82,34 @@ public class SubscriptionService {
         if (s.getStatus() != SubscriptionStatus.ACTIVE) {
             throw new ApiException(HttpStatus.BAD_REQUEST, "NOT_ACTIVE", "Resume the subscription before marking a payment.");
         }
+        SubscriptionPayment payment = new SubscriptionPayment();
+        payment.setSubscriptionId(s.getId());
+        payment.setDueDate(s.getNextDueDate());
+        payment.setAmount(s.getAmount());
+        payment.setPaidOn(LocalDate.now(clock));
+        payment.setPaidBy(caller.id());
+        payment.setCreatedAt(LocalDateTime.now(clock));
+        paymentRepository.save(payment);
         s.setNextDueDate(next(s.getNextDueDate(), s.getBillingCycle()));
         s.setPaidBy(caller.id());
         subscriptionRepository.save(s);
+        return build(trackerId);
+    }
+
+    /** Takes back the latest payment, for one marked by mistake. The due date goes back to the one it covered. */
+    @Transactional
+    public SubscriptionsResponse undoPayment(Long trackerId, Long id, Long paymentId, AuthUser caller) {
+        requireWritable(trackerId, caller);
+        Subscription s = load(trackerId, id);
+        SubscriptionPayment payment = paymentRepository.findByIdAndSubscriptionId(paymentId, id)
+                .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "NOT_FOUND", "Payment not found."));
+        SubscriptionPayment latest = paymentRepository.findFirstBySubscriptionIdOrderByDueDateDescIdDesc(id).orElse(payment);
+        if (!latest.getId().equals(payment.getId())) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "NOT_LATEST", "Undo the latest payment first.");
+        }
+        s.setNextDueDate(payment.getDueDate());
+        subscriptionRepository.save(s);
+        paymentRepository.delete(payment);
         return build(trackerId);
     }
 
@@ -113,11 +144,17 @@ public class SubscriptionService {
 
     private SubscriptionsResponse build(Long trackerId) {
         LocalDate today = LocalDate.now(clock);
-        List<Item> items = subscriptionRepository.findAllByTrackerIdOrderByNextDueDateAsc(trackerId).stream()
+        List<Subscription> subs = subscriptionRepository.findAllByTrackerIdOrderByNextDueDateAsc(trackerId);
+        Map<Long, List<Payment>> payments = subs.isEmpty() ? Map.of()
+                : paymentRepository.findAllBySubscriptionIdInOrderByDueDateDescIdDesc(subs.stream().map(Subscription::getId).toList()).stream()
+                        .collect(Collectors.groupingBy(SubscriptionPayment::getSubscriptionId,
+                                Collectors.mapping(p -> new Payment(p.getId(), p.getDueDate(), p.getAmount(), p.getPaidOn()), Collectors.toList())));
+        List<Item> items = subs.stream()
                 .map(s -> new Item(s.getId(), s.getName(), s.getAmount(), s.getBillingCycle(),
                         monthlyCost(s.getAmount(), s.getBillingCycle()), s.getNextDueDate(),
                         ChronoUnit.DAYS.between(today, s.getNextDueDate()),
-                        s.getStatus() == SubscriptionStatus.ACTIVE && s.getNextDueDate().isBefore(today), s.getStatus(), s.getStartedOn()))
+                        s.getStatus() == SubscriptionStatus.ACTIVE && s.getNextDueDate().isBefore(today), s.getStatus(), s.getStartedOn(),
+                        payments.getOrDefault(s.getId(), List.of())))
                 .sorted(Comparator.comparing((Item i) -> i.status() != SubscriptionStatus.ACTIVE).thenComparing(Item::nextDueDate))
                 .toList();
         return summarize(items);

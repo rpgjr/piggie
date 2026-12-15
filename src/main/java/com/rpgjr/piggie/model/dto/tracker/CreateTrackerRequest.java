@@ -10,7 +10,7 @@ import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Size;
 
-/** Budget uses the cutoff days (default 15 and 30) and is made per cutoff unless cadence says MONTHLY. Debt needs a direction and a counterparty name. */
+/** Budget uses the cutoff days (default 15 and 30) and is made per cutoff unless cadence says MONTHLY. Debt takes an optional counterparty name; the direction defaults to OWED_TO_ME. */
 public record CreateTrackerRequest(
         @NotBlank @Size(max = 100) String name,
         @NotNull TrackerType type,

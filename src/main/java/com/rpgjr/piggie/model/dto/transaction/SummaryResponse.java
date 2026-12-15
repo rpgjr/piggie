@@ -4,6 +4,8 @@ import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.util.List;
 
+import com.rpgjr.piggie.enums.AccountType;
+
 /**
  * Totals for one date range. carryover is what earlier cutoffs of the budget left unspent. balance is carryover plus
  * income minus expense. progressFrom is set when the budget items' progress counts from an earlier day than the range, as in
@@ -21,16 +23,24 @@ public record SummaryResponse(
         List<CategoryTotal> byCategory,
         LocalDate progressFrom,
         BigDecimal owedToMembers,
-        List<CardBalance> cards) {
+        List<CardBalance> cards,
+        List<PaidWith> paidWith) {
 
     public SummaryResponse(BigDecimal income, BigDecimal expense, BigDecimal carryover, BigDecimal balance, BigDecimal needTotal,
             BigDecimal wantTotal, BigDecimal badChoiceTotal, List<CategoryTotal> byCategory) {
-        this(income, expense, carryover, balance, needTotal, wantTotal, badChoiceTotal, byCategory, null, BigDecimal.ZERO, List.of());
+        this(income, expense, carryover, balance, needTotal, wantTotal, badChoiceTotal, byCategory, null, BigDecimal.ZERO, List.of(), List.of());
     }
 
     public SummaryResponse(BigDecimal income, BigDecimal expense, BigDecimal carryover, BigDecimal balance, BigDecimal needTotal,
             BigDecimal wantTotal, BigDecimal badChoiceTotal, List<CategoryTotal> byCategory, LocalDate progressFrom, BigDecimal owedToMembers) {
-        this(income, expense, carryover, balance, needTotal, wantTotal, badChoiceTotal, byCategory, progressFrom, owedToMembers, List.of());
+        this(income, expense, carryover, balance, needTotal, wantTotal, badChoiceTotal, byCategory, progressFrom, owedToMembers, List.of(), List.of());
+    }
+
+    /**
+     * What was spent with one way of paying in the range: cash (accountId null), or a card of the budget. A credit card also carries its
+     * limit and the share of it to stay under, so the screen can show what is left before that share is used.
+     */
+    public record PaidWith(Long accountId, String name, AccountType type, BigDecimal total, BigDecimal creditLimit, Integer targetPercent) {
     }
 
     /** A card whose balance is part of the balance. */

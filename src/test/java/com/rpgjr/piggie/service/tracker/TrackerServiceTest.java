@@ -74,12 +74,10 @@ class TrackerServiceTest {
     }
 
     @Test
-    void debtNeedsDirectionAndCounterparty() {
-        assertThatThrownBy(() -> service.create(request(TrackerType.DEBT, null, "Mia", null, null), CREATOR))
-                .isInstanceOf(ApiException.class)
-                .extracting(e -> ((ApiException) e).getCode()).isEqualTo("DEBT_DETAILS_REQUIRED");
+    void debtDirectionDefaultsBecauseItIsSharedBothWays() {
+        var ok = service.create(request(TrackerType.DEBT, null, "Mia", null, null), CREATOR);
 
-        var ok = service.create(request(TrackerType.DEBT, DebtDirection.OWED_TO_ME, "Mia", null, null), CREATOR);
+        assertThat(ok.debtDirection()).isEqualTo(DebtDirection.OWED_TO_ME);
         assertThat(ok.counterpartyName()).isEqualTo("Mia");
     }
 

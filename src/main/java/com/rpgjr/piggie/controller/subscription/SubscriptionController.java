@@ -48,6 +48,11 @@ public class SubscriptionController {
         return subscriptionService.markPaid(trackerId, id, CurrentUser.get());
     }
 
+    @PostMapping("/{id}/payments/{paymentId}/undo")
+    public SubscriptionsResponse undo(@PathVariable Long trackerId, @PathVariable Long id, @PathVariable Long paymentId) {
+        return subscriptionService.undoPayment(trackerId, id, paymentId, CurrentUser.get());
+    }
+
     @PostMapping("/{id}/status")
     public SubscriptionsResponse status(@PathVariable Long trackerId, @PathVariable Long id,
             @Valid @RequestBody StatusRequest request) {

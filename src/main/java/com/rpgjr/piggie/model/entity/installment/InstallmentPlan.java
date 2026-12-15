@@ -72,6 +72,13 @@ public class InstallmentPlan {
     @Column(nullable = false)
     private InstallmentStatus status = InstallmentStatus.ACTIVE;
 
+    /** Each month is split between the members, who each mark their own part paid. */
+    @Column(name = "purchased_on")
+    private LocalDate purchasedOn;
+
+    @Column(name = "is_split", nullable = false)
+    private boolean split;
+
     @Column(name = "created_by", nullable = false, updatable = false)
     private Long createdBy;
 

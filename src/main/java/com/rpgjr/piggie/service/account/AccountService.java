@@ -24,6 +24,8 @@ import lombok.RequiredArgsConstructor;
 @RequiredArgsConstructor
 public class AccountService {
 
+    private static final int DEFAULT_CREDIT_TARGET = 30;
+
     private final AccountRepository accountRepository;
     private final TrackerMemberService memberService;
     private final Clock clock;
@@ -92,6 +94,18 @@ public class AccountService {
                 .reduce(BigDecimal.ZERO, BigDecimal::add);
     }
 
+    /** The cards with these ids, archived ones too, so an old entry still names what it was paid with. */
+    @Transactional(readOnly = true)
+    public List<AccountResponse> byIds(java.util.Collection<Long> ids) {
+        return ids.isEmpty() ? List.of() : accountRepository.findAllById(ids).stream().map(AccountService::toResponse).toList();
+    }
+
+    /** The active cards of a budget. */
+    @Transactional(readOnly = true)
+    public List<AccountResponse> activeOf(Long trackerId) {
+        return accountRepository.findAllByTrackerIdAndArchivedAtIsNullOrderById(trackerId).stream().map(AccountService::toResponse).toList();
+    }
+
     @Transactional(readOnly = true)
     public AccountResponse get(Long trackerId, Long id) {
         return toResponse(require(trackerId, id));
@@ -105,12 +119,27 @@ public class AccountService {
     private static void apply(Account account, AccountRequest request) {
         account.setName(request.name().trim());
         account.setType(request.type());
+        if (request.type() == AccountType.CREDIT_CARD) {
+            // A credit card holds no balance. It is judged by how much of its limit is used.
+            if (request.creditLimit() == null) {
+                throw new ApiException(HttpStatus.BAD_REQUEST, "CREDIT_LIMIT_REQUIRED", "Enter the credit limit.");
+            }
+            account.setOpeningBalance(BigDecimal.ZERO);
+            account.setIncludeInBalance(false);
+            account.setIncludeInBudget(false);
+            account.setCreditLimit(request.creditLimit());
+            account.setCreditTargetPercent(request.creditTargetPercent() != null ? request.creditTargetPercent() : DEFAULT_CREDIT_TARGET);
+            return;
+        }
         account.setOpeningBalance(request.balance());
         account.setIncludeInBalance(request.includeInBalance());
         account.setIncludeInBudget(request.includeInBalance() && request.includeInBudget());
+        account.setCreditLimit(null);
+        account.setCreditTargetPercent(null);
     }
 
     private static AccountResponse toResponse(Account a) {
-        return new AccountResponse(a.getId(), a.getName(), a.getType(), a.getOpeningBalance(), a.isIncludeInBalance(), a.isIncludeInBudget());
+        return new AccountResponse(a.getId(), a.getName(), a.getType(), a.getOpeningBalance(), a.isIncludeInBalance(), a.isIncludeInBudget(),
+                a.getCreditLimit(), a.getCreditTargetPercent());
     }
 }

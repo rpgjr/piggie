@@ -50,6 +50,14 @@ public class Account {
     @Column(name = "include_in_budget", nullable = false)
     private boolean includeInBudget;
 
+    /** Credit cards only: how much can be spent on it. */
+    @Column(name = "credit_limit", precision = 14, scale = 2)
+    private BigDecimal creditLimit;
+
+    /** Credit cards only: the share of the limit to stay under, such as 30. */
+    @Column(name = "credit_target_percent")
+    private Integer creditTargetPercent;
+
     @Column(name = "archived_at")
     private LocalDateTime archivedAt;
 }

@@ -72,7 +72,8 @@ public class TransactionService {
     public SummaryResponse summary(Long trackerId, LocalDate from, LocalDate to, AuthUser caller) {
         memberService.requireMember(trackerId, caller);
         requireRange(from, to);
-        SummaryResponse raw = summarize(rows(trackerId, from, to));
+        List<Transaction> rangeRows = rows(trackerId, from, to);
+        SummaryResponse raw = summarize(rangeRows);
         // A limit covers its whole budget period. Read part way through a monthly budget, the progress counts the month so far.
         LocalDate spanFrom = budgetService.periodsStartIn(trackerId, from, to).filter(d -> d.isBefore(from)).orElse(null);
         SummaryResponse progress = spanFrom == null ? raw : summarize(rows(trackerId, spanFrom, to));
@@ -104,7 +105,39 @@ public class TransactionService {
         List<SummaryResponse.CardBalance> cards = countedCards(trackerId, from, to);
         BigDecimal cardTotal = cards.stream().map(SummaryResponse.CardBalance::balance).reduce(BigDecimal.ZERO, BigDecimal::add);
         return new SummaryResponse(raw.income(), raw.expense(), carryover, carryover.add(raw.balance()).add(cardTotal), raw.needTotal(),
-                raw.wantTotal(), raw.badChoiceTotal(), merged, spanFrom, reimbursementService.owedTotal(trackerId), cards);
+                raw.wantTotal(), raw.badChoiceTotal(), merged, spanFrom, reimbursementService.owedTotal(trackerId), cards,
+                paidWith(trackerId, rangeRows));
+    }
+
+    /**
+     * What was spent with each way of paying: cash first, then every card used in the range, and every credit card of the budget even
+     * when nothing was spent on it, so its limit shows.
+     */
+    private List<SummaryResponse.PaidWith> paidWith(Long trackerId, List<Transaction> rows) {
+        Map<Long, BigDecimal> byCard = new LinkedHashMap<>();
+        BigDecimal cash = BigDecimal.ZERO;
+        for (Transaction t : rows) {
+            if (t.getType() != TransactionType.EXPENSE) {
+                continue;
+            }
+            if (t.getPaidWithAccountId() == null) {
+                cash = cash.add(t.getAmount());
+            } else {
+                byCard.merge(t.getPaidWithAccountId(), t.getAmount(), BigDecimal::add);
+            }
+        }
+        Long budgetId = trackerService.parentIdOf(trackerId);
+        java.util.Set<Long> ids = new java.util.LinkedHashSet<>(byCard.keySet());
+        if (budgetId != null) {
+            accountService.activeOf(budgetId).stream().filter(a -> a.type() == com.rpgjr.piggie.enums.AccountType.CREDIT_CARD).forEach(a -> ids.add(a.id()));
+        }
+        List<SummaryResponse.PaidWith> out = new ArrayList<>();
+        out.add(new SummaryResponse.PaidWith(null, "Cash", com.rpgjr.piggie.enums.AccountType.CASH, cash, null, null));
+        for (com.rpgjr.piggie.model.dto.account.AccountResponse a : accountService.byIds(ids)) {
+            out.add(new SummaryResponse.PaidWith(a.id(), a.name(), a.type(), byCard.getOrDefault(a.id(), BigDecimal.ZERO), a.creditLimit(),
+                    a.creditTargetPercent()));
+        }
+        return out;
     }
 
     /** Cards the budget counts in the balance add their balance to the range that holds today. */
@@ -246,6 +279,7 @@ public class TransactionService {
         boolean expense = r.type() == TransactionType.EXPENSE;
         Long paidBy = expense ? requirePayer(trackerId, r.paidBy()) : null;
         t.setPaidBy(paidBy);
+        t.setPaidWithAccountId(expense ? requirePaidWith(trackerId, r.paidWithId(), t.getPaidWithAccountId()) : null);
         t.setReimbursementStatus(ReimbursementService.statusOf(t));
         t.setType(r.type());
         t.setAmount(r.amount());
@@ -268,6 +302,18 @@ public class TransactionService {
             throw new ApiException(HttpStatus.BAD_REQUEST, "PAID_BY_INVALID", "Choose the shared pool or a member of this tracker.");
         }
         return paidBy;
+    }
+
+    /** The card an expense was paid with has to be one of the budget's cards. Null is cash. An old entry may keep a card that was since removed. */
+    private Long requirePaidWith(Long trackerId, Long paidWithId, Long current) {
+        if (paidWithId == null || paidWithId.equals(current)) {
+            return paidWithId;
+        }
+        Long budgetId = trackerService.parentIdOf(trackerId);
+        if (budgetId == null || accountService.activeOf(budgetId).stream().noneMatch(a -> a.id().equals(paidWithId))) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "PAID_WITH_INVALID", "Choose cash or one of the budget's cards.");
+        }
+        return paidWithId;
     }
 
     /** Money the shared pool paid out: spending nobody covered personally, and payouts to members. */
@@ -300,12 +346,15 @@ public class TransactionService {
                 .collect(Collectors.toMap(User::getId, User::getDisplayName));
         Map<Long, java.time.LocalDate> paidBackOn = reimbursementService.lastPayoutDates(rows.stream()
                 .filter(t -> t.getReimbursedAmount().signum() > 0).map(Transaction::getId).toList());
+        Map<Long, String> cardNames = accountService.byIds(rows.stream().map(Transaction::getPaidWithAccountId).filter(java.util.Objects::nonNull).distinct().toList())
+                .stream().collect(Collectors.toMap(com.rpgjr.piggie.model.dto.account.AccountResponse::id, com.rpgjr.piggie.model.dto.account.AccountResponse::name));
         return rows.stream().map(t -> new TransactionResponse(t.getId(), t.getType(), t.getAmount(), t.getTxnDate(),
                 t.getDescription(), t.getCategoryId(), t.getCategoryId() == null ? null : categories.get(t.getCategoryId()),
                 t.getSpendType(), t.isBadChoice(), t.getNote(), t.getCreatedBy(),
                 people.getOrDefault(t.getCreatedBy(), "Removed user"), t.getCreatedAt(),
                 t.getPaidBy(), t.getPaidBy() == null ? null : people.getOrDefault(t.getPaidBy(), "Removed user"), t.getReimbursementStatus(),
-                t.getReimbursedAmount(), paidBackOn.get(t.getId()))).toList();
+                t.getReimbursedAmount(), paidBackOn.get(t.getId()), t.getPaidWithAccountId(),
+                t.getPaidWithAccountId() == null ? null : cardNames.get(t.getPaidWithAccountId()))).toList();
     }
 
     /** Pure maths on the rows, kept apart so it can be tested without a database. */
