@@ -58,6 +58,9 @@ public class DebtService {
         if (request.dueDate() != null && request.dueDate().isBefore(request.entryDate())) {
             throw new ApiException(HttpStatus.BAD_REQUEST, "INVALID_DUE_DATE", "The due date cannot come before the date of the debt.");
         }
+        if (request.totalAmount() != null && request.totalAmount().compareTo(request.amount()) < 0) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "TOTAL_BELOW_SHARE", "The total cannot be less than the share that is owed.");
+        }
         requireParties(trackerId, request.lenderId(), request.borrowerId());
         DebtEntry e = new DebtEntry();
         e.setLenderId(request.lenderId());
@@ -65,6 +68,7 @@ public class DebtService {
         e.setTrackerId(trackerId);
         e.setTitle(request.title().trim());
         e.setAmount(request.amount());
+        e.setTotalAmount(request.totalAmount());
         e.setEntryDate(request.entryDate());
         e.setDueDate(request.dueDate());
         e.setNote(blankToNull(request.note()));
@@ -87,9 +91,13 @@ public class DebtService {
         if (request.amount().compareTo(e.getAmountPaid()) < 0) {
             throw new ApiException(HttpStatus.BAD_REQUEST, "BELOW_PAID", "The amount cannot be less than what is already paid.");
         }
+        if (request.totalAmount() != null && request.totalAmount().compareTo(request.amount()) < 0) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "TOTAL_BELOW_SHARE", "The total cannot be less than the share that is owed.");
+        }
         requireParties(trackerId, request.lenderId(), request.borrowerId());
         e.setTitle(request.title().trim());
         e.setAmount(request.amount());
+        e.setTotalAmount(request.totalAmount());
         e.setEntryDate(request.entryDate());
         e.setDueDate(request.dueDate());
         e.setNote(blankToNull(request.note()));
@@ -281,7 +289,7 @@ public class DebtService {
                 : paymentRepository.findAllByEntryIdInAndVoidedAtIsNullOrderByPaidOnDescIdDesc(
                         entries.stream().map(DebtEntry::getId).toList()).stream().collect(Collectors.groupingBy(DebtPayment::getEntryId));
         LocalDate today = LocalDate.now(clock);
-        List<Entry> rows = entries.stream().map(e -> new Entry(e.getId(), e.getTitle(), e.getAmount(), e.getAmountPaid(),
+        List<Entry> rows = entries.stream().map(e -> new Entry(e.getId(), e.getTitle(), e.getAmount(), e.getTotalAmount(), e.getAmountPaid(),
                 e.getAmount().subtract(e.getAmountPaid()), e.getEntryDate(), e.getDueDate(), e.getStatus(),
                 e.getStatus() != DebtStatus.PAID && e.getDueDate() != null && e.getDueDate().isBefore(today), e.getPaidOn(), e.getNote(),
                 payments.getOrDefault(e.getId(), List.of()).stream().map(p -> new Payment(p.getId(), p.getAmount(), p.getPaidOn(), p.getNote())).toList(),

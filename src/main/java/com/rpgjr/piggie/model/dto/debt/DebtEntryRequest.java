@@ -16,9 +16,14 @@ public record DebtEntryRequest(
         LocalDate dueDate,
         @Size(max = 2000) String note,
         Long lenderId,
-        Long borrowerId) {
+        Long borrowerId,
+        @DecimalMin(value = "0.01", message = "Enter a total above zero") @Digits(integer = 12, fraction = 2, message = "Use at most 2 decimals") BigDecimal totalAmount) {
 
     public DebtEntryRequest(String title, BigDecimal amount, LocalDate entryDate, LocalDate dueDate, String note) {
-        this(title, amount, entryDate, dueDate, note, null, null);
+        this(title, amount, entryDate, dueDate, note, null, null, null);
+    }
+
+    public DebtEntryRequest(String title, BigDecimal amount, LocalDate entryDate, LocalDate dueDate, String note, Long lenderId, Long borrowerId) {
+        this(title, amount, entryDate, dueDate, note, lenderId, borrowerId, null);
     }
 }

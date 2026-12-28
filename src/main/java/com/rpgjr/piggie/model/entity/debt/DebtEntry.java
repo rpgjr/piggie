@@ -39,6 +39,10 @@ public class DebtEntry {
     @Column(nullable = false, precision = 14, scale = 2)
     private BigDecimal amount;
 
+    /** The whole bill this debt was split from. Null when it was not split. */
+    @Column(name = "total_amount", precision = 14, scale = 2)
+    private BigDecimal totalAmount;
+
     @Column(name = "amount_paid", nullable = false, precision = 14, scale = 2)
     private BigDecimal amountPaid = BigDecimal.ZERO;
 

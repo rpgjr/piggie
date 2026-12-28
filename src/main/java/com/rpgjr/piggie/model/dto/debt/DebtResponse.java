@@ -20,6 +20,8 @@ public record DebtResponse(Summary summary, List<Entry> entries) {
             Long id,
             String title,
             BigDecimal amount,
+            /** The whole bill a split debt came from, or null when it was not split. */
+            BigDecimal totalAmount,
             BigDecimal amountPaid,
             BigDecimal remaining,
             LocalDate entryDate,

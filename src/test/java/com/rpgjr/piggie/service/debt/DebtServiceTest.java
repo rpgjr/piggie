@@ -154,6 +154,20 @@ class DebtServiceTest {
     }
 
     @Test
+    void aSplitDebtKeepsTheWholeBillAndOnlyOwesTheShare() {
+        when(members.isMember(5L, 1L)).thenReturn(true);
+        when(members.isMember(5L, 2L)).thenReturn(true);
+        service.addEntry(5L, new DebtEntryRequest("Dinner", new BigDecimal("399"), LocalDate.of(2026, 12, 1), null, null, 2L, ROD.id(), new BigDecimal("1200")), ROD);
+
+        DebtResponse.Entry entry = service.list(5L, ROD).entries().get(0);
+
+        assertThat(entry.totalAmount()).isEqualByComparingTo("1200");
+        assertThat(entry.amount()).isEqualByComparingTo("399");
+        assertThatThrownBy(() -> service.addEntry(5L, new DebtEntryRequest("Bad", new BigDecimal("500"), LocalDate.of(2026, 12, 1), null, null, 2L, ROD.id(), new BigDecimal("400")), ROD))
+                .isInstanceOf(ApiException.class);
+    }
+
+    @Test
     void aDebtNeedsTwoDifferentMembers() {
         when(members.isMember(any(), any())).thenReturn(true);
 
