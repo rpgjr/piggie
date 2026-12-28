@@ -24,7 +24,7 @@ import lombok.RequiredArgsConstructor;
 @RequiredArgsConstructor
 public class AccountService {
 
-    private static final int DEFAULT_CREDIT_TARGET = 30;
+    private static final BigDecimal DEFAULT_CREDIT_TARGET = BigDecimal.valueOf(30);
 
     private final AccountRepository accountRepository;
     private final TrackerMemberService memberService;

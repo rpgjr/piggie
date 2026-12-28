@@ -56,7 +56,7 @@ public class Account {
 
     /** Credit cards only: the share of the limit to stay under, such as 30. */
     @Column(name = "credit_target_percent")
-    private Integer creditTargetPercent;
+    private BigDecimal creditTargetPercent;
 
     @Column(name = "archived_at")
     private LocalDateTime archivedAt;

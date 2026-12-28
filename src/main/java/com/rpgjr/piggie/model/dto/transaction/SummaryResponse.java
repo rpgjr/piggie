@@ -40,7 +40,7 @@ public record SummaryResponse(
      * What was spent with one way of paying in the range: cash (accountId null), or a card of the budget. A credit card also carries its
      * limit and the share of it to stay under, so the screen can show what is left before that share is used.
      */
-    public record PaidWith(Long accountId, String name, AccountType type, BigDecimal total, BigDecimal creditLimit, Integer targetPercent) {
+    public record PaidWith(Long accountId, String name, AccountType type, BigDecimal total, BigDecimal creditLimit, BigDecimal targetPercent) {
     }
 
     /** A card whose balance is part of the balance. */

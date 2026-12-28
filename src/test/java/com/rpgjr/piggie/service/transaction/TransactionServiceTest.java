@@ -265,7 +265,7 @@ class TransactionServiceTest {
     void spendingIsTotalledByCashAndByCreditCardWithItsLimit() {
         AccountService accounts = mock(AccountService.class);
         var visa = new com.rpgjr.piggie.model.dto.account.AccountResponse(7L, "Visa", com.rpgjr.piggie.enums.AccountType.CREDIT_CARD,
-                BigDecimal.ZERO, false, false, new BigDecimal("50000"), 30);
+                BigDecimal.ZERO, false, false, new BigDecimal("50000"), new BigDecimal("30"));
         when(accounts.activeOf(1L)).thenReturn(java.util.List.of(visa));
         when(accounts.byIds(org.mockito.ArgumentMatchers.anyCollection())).thenReturn(java.util.List.of(visa));
         Transaction cash = row(TransactionType.EXPENSE, "100", 1L, null, false);
@@ -283,7 +283,7 @@ class TransactionServiceTest {
         assertThat(paidWith.get(0).total()).isEqualByComparingTo("100");
         assertThat(paidWith.get(1).total()).isEqualByComparingTo("2500");
         assertThat(paidWith.get(1).creditLimit()).isEqualByComparingTo("50000");
-        assertThat(paidWith.get(1).targetPercent()).isEqualTo(30);
+        assertThat(paidWith.get(1).targetPercent()).isEqualByComparingTo("30");
     }
 
     @Test
